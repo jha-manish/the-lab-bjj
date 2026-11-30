@@ -1,0 +1,260 @@
+'use client'
+
+import { useMemo, useState } from 'react'
+import type { Member, MembershipStatus } from '@/lib/admin/members'
+
+const STATUSES: MembershipStatus[] = ['Active', 'Paused', 'Pending', 'Cancelled', 'No subscription']
+
+const STATUS_STYLES: Record<MembershipStatus, string> = {
+  Active: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
+  Paused: 'bg-amber-400/15 text-amber-300 border-amber-400/30',
+  Pending: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
+  Cancelled: 'bg-zinc-700/40 text-gray-400 border-white/10',
+  'No subscription': 'bg-zinc-800 text-gray-300 border-white/10',
+}
+
+type StatusFilter = MembershipStatus | 'All'
+
+function formatDate(value?: string) {
+  if (!value) return '—'
+  // Square dates are YYYY-MM-DD; show them without a timezone shift.
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (ymd) {
+    const d = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]))
+    return d.toLocaleDateString('en-CA', { year: 'numeric', month: 'short', day: 'numeric' })
+  }
+  return value
+}
+
+function toCsv(members: Member[]) {
+  const header = [
+    'Name',
+    'Email',
+    'Phone',
+    'Status',
+    'Plan',
+    'Started',
+    'Paid through',
+    'Cancelled on',
+    'Other subscriptions',
+    'Waiver signed',
+    'Emergency contact',
+    'Emergency phone',
+    'Square customer ID',
+  ]
+  const escape = (v: string | undefined) => {
+    const s = v ?? ''
+    // Quote everything; also neutralise spreadsheet formula injection.
+    const safe = /^[=+\-@]/.test(s) ? `'${s}` : s
+    return `"${safe.replace(/"/g, '""')}"`
+  }
+  const rows = members.map((m) =>
+    [
+      m.name,
+      m.email,
+      m.phone,
+      m.status,
+      m.plan,
+      m.startDate,
+      m.paidThrough,
+      m.canceledDate,
+      m.otherSubscriptions.map((s) => `${s.planName} (${s.status})`).join('; '),
+      m.waiverSignedAt,
+      m.emergencyContact,
+      m.emergencyPhone,
+      m.squareCustomerId,
+    ]
+      .map(escape)
+      .join(','),
+  )
+  return [header.map(escape).join(','), ...rows].join('\r\n')
+}
+
+export default function MembersTable({ members }: { members: Member[] }) {
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState<StatusFilter>('Active')
+  const [missingWaiverOnly, setMissingWaiverOnly] = useState(false)
+
+  const counts = useMemo(() => {
+    const c = Object.fromEntries(STATUSES.map((s) => [s, 0])) as Record<MembershipStatus, number>
+    for (const m of members) c[m.status]++
+    return c
+  }, [members])
+
+  const missingWaiverCount = useMemo(() => members.filter((m) => !m.waiverSignedAt && m.status === 'Active').length, [members])
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const qDigits = q.replace(/\D/g, '')
+    return members.filter((m) => {
+      if (status !== 'All' && m.status !== status) return false
+      if (missingWaiverOnly && m.waiverSignedAt) return false
+      if (!q) return true
+      return (
+        m.name.toLowerCase().includes(q) ||
+        (m.email ?? '').toLowerCase().includes(q) ||
+        (m.plan ?? '').toLowerCase().includes(q) ||
+        (qDigits.length >= 3 && (m.phone ?? '').replace(/\D/g, '').includes(qDigits))
+      )
+    })
+  }, [members, query, status, missingWaiverOnly])
+
+  function downloadCsv() {
+    const blob = new Blob([toCsv(filtered)], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `lab-members-${new Date().toISOString().slice(0, 10)}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const filterButton = (value: StatusFilter, label: string, count: number) => (
+    <button
+      key={value}
+      type="button"
+      onClick={() => setStatus(value)}
+      className={`text-sm font-semibold px-3 py-1.5 rounded-full border transition-colors ${
+        status === value ? 'bg-teal-500 text-black border-teal-500' : 'bg-zinc-900 text-gray-300 border-white/10 hover:border-white/30'
+      }`}
+    >
+      {label} <span className="opacity-70">{count}</span>
+    </button>
+  )
+
+  return (
+    <div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+        {[
+          { label: 'Active members', value: counts.Active },
+          { label: 'Paused', value: counts.Paused },
+          { label: 'Active, no waiver on file', value: missingWaiverCount },
+          { label: 'Waiver only (no subscription)', value: counts['No subscription'] },
+        ].map((s) => (
+          <div key={s.label} className="bg-zinc-900 border border-white/10 rounded-xl px-4 py-3">
+            <p className="text-2xl font-black">{s.value}</p>
+            <p className="text-xs text-gray-400">{s.label}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-col lg:flex-row lg:items-center gap-3 mb-4">
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search name, email, phone or plan"
+          aria-label="Search members"
+          className="w-full lg:w-80 bg-zinc-900 border border-white/10 rounded-lg px-4 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:border-teal-500"
+        />
+        <div className="flex flex-wrap gap-2">
+          {filterButton('All', 'All', members.length)}
+          {STATUSES.map((s) => filterButton(s, s, counts[s]))}
+        </div>
+        <div className="flex items-center gap-3 lg:ml-auto">
+          <label className="flex items-center gap-2 text-sm text-gray-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={missingWaiverOnly}
+              onChange={(e) => setMissingWaiverOnly(e.target.checked)}
+              className="accent-teal-500"
+            />
+            Missing waiver
+          </label>
+          <button
+            type="button"
+            onClick={downloadCsv}
+            className="text-sm font-semibold bg-zinc-800 hover:bg-zinc-700 border border-white/10 px-3 py-1.5 rounded-lg"
+          >
+            Export CSV
+          </button>
+        </div>
+      </div>
+
+      <p className="text-xs text-gray-500 mb-2">
+        Showing {filtered.length} of {members.length}
+      </p>
+
+      <div className="overflow-x-auto rounded-xl border border-white/10">
+        <table className="w-full text-sm">
+          <thead className="bg-zinc-900 text-left text-xs uppercase tracking-wider text-gray-400">
+            <tr>
+              <th className="px-4 py-3 font-semibold">Member</th>
+              <th className="px-4 py-3 font-semibold">Status</th>
+              <th className="px-4 py-3 font-semibold">Plan</th>
+              <th className="px-4 py-3 font-semibold whitespace-nowrap">Started</th>
+              <th className="px-4 py-3 font-semibold whitespace-nowrap">Paid through</th>
+              <th className="px-4 py-3 font-semibold">Waiver</th>
+              <th className="px-4 py-3 font-semibold whitespace-nowrap">Emergency contact</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/5">
+            {filtered.length === 0 && (
+              <tr>
+                <td colSpan={7} className="px-4 py-10 text-center text-gray-500">
+                  No members match.
+                </td>
+              </tr>
+            )}
+            {filtered.map((m) => (
+              <tr key={m.key} className="align-top hover:bg-white/[0.02]">
+                <td className="px-4 py-3 min-w-56">
+                  <p className="font-semibold text-white">{m.name}</p>
+                  {m.email && (
+                    <a href={`mailto:${m.email}`} className="block text-gray-400 hover:text-teal-300 break-all">
+                      {m.email}
+                    </a>
+                  )}
+                  {m.phone && (
+                    <a href={`tel:${m.phone}`} className="block text-gray-400 hover:text-teal-300">
+                      {m.phone}
+                    </a>
+                  )}
+                </td>
+                <td className="px-4 py-3">
+                  <span className={`inline-block whitespace-nowrap text-xs font-semibold px-2 py-0.5 rounded border ${STATUS_STYLES[m.status]}`}>
+                    {m.status}
+                  </span>
+                  {m.status === 'Cancelled' && m.canceledDate && (
+                    <p className="text-xs text-gray-500 mt-1 whitespace-nowrap">on {formatDate(m.canceledDate)}</p>
+                  )}
+                </td>
+                <td className="px-4 py-3 min-w-40">
+                  <p className="text-gray-200">{m.plan ?? '—'}</p>
+                  {m.otherSubscriptions.map((s, i) => (
+                    <p key={i} className="text-xs text-gray-500">
+                      + {s.planName} ({s.status})
+                    </p>
+                  ))}
+                </td>
+                <td className="px-4 py-3 whitespace-nowrap text-gray-300">{formatDate(m.startDate)}</td>
+                <td className="px-4 py-3 whitespace-nowrap text-gray-300">{formatDate(m.paidThrough)}</td>
+                <td className="px-4 py-3 whitespace-nowrap">
+                  {m.waiverSignedAt ? (
+                    <span className="text-gray-300">{m.waiverSignedAt.split(' ')[0]}</span>
+                  ) : (
+                    <span className="text-amber-300 font-semibold">Missing</span>
+                  )}
+                </td>
+                <td className="px-4 py-3 min-w-44">
+                  {m.emergencyContact || m.emergencyPhone ? (
+                    <>
+                      <p className="text-gray-300">{m.emergencyContact ?? '—'}</p>
+                      {m.emergencyPhone && (
+                        <a href={`tel:${m.emergencyPhone}`} className="text-gray-400 hover:text-teal-300">
+                          {m.emergencyPhone}
+                        </a>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-gray-600">—</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
