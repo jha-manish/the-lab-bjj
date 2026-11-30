@@ -5,6 +5,7 @@ import type { KeyboardEvent } from 'react'
 import { TRIAL_CLASSES, type TrialClass } from '@/lib/trial-classes'
 import { trackTrialBooked } from '@/lib/analytics'
 import { getStoredAttribution } from '@/lib/attribution'
+import WaiverFields, { EMPTY_WAIVER_FORM, formatPhoneInput, isWaiverReady, toWaiverPayload, useCurrentWaiver } from '@/components/WaiverFields'
 
 const LEVEL_COLORS: Record<string, string> = {
   'All Levels': 'bg-blue-500/20 text-blue-400 border-blue-500/30',
@@ -65,17 +66,6 @@ function labelDate(d: Date) {
   return { weekday, day, month }
 }
 
-function formatPhoneInput(value: string) {
-  const digits = value.replace(/\D/g, '').replace(/^1(?=\d{10})/, '').slice(0, 10)
-  const areaCode = digits.slice(0, 3)
-  const prefix = digits.slice(3, 6)
-  const lineNumber = digits.slice(6, 10)
-
-  if (digits.length <= 3) return areaCode ? `(${areaCode}` : ''
-  if (digits.length <= 6) return `(${areaCode}) ${prefix}`
-  return `(${areaCode}) ${prefix}-${lineNumber}`
-}
-
 // ── Types ─────────────────────────────────────────────────────────────────
 interface Slot {
   startAt: string
@@ -84,21 +74,6 @@ interface Slot {
 
 type AvailabilityByKey = Record<string, Slot[]>
 type Step = 'class' | 'date' | 'details' | 'waiver' | 'confirm'
-
-const EMPTY_WAIVER_FORM = {
-  childFirstName: '',
-  childLastName: '',
-  childDob: '',
-  emergencyName: '',
-  emergencyPhone: '',
-  signature: '',
-  agreed: false,
-}
-
-function sameName(a: string, b: string) {
-  const norm = (v: string) => v.trim().replace(/\s+/g, ' ').toLowerCase()
-  return norm(a) !== '' && norm(a) === norm(b)
-}
 
 // ── Main component ─────────────────────────────────────────────────────────
 export default function ClassBookingWidget({
@@ -119,8 +94,7 @@ export default function ClassBookingWidget({
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [confirmedBooking, setConfirmedBooking] = useState<{ id: string; startAt: string } | null>(null)
   const [waiverForm, setWaiverForm] = useState(EMPTY_WAIVER_FORM)
-  const [waiverText, setWaiverText] = useState<{ id: number; label: string; body: string } | null>(null)
-  const [waiverLoadError, setWaiverLoadError] = useState<string | null>(null)
+  const { waiverText, loadError: waiverLoadError, load: loadWaiverText } = useCurrentWaiver()
 
   const stepRef = useRef<HTMLDivElement>(null)
   const nameInputRef = useRef<HTMLInputElement>(null)
@@ -202,18 +176,6 @@ export default function ClassBookingWidget({
     goToWaiver()
   }
 
-  function loadWaiverText() {
-    if (waiverText) return
-    setWaiverLoadError(null)
-    fetch('/api/waiver/current')
-      .then(r => r.json())
-      .then((data: { id?: number; label?: string; body?: string; error?: string }) => {
-        if (!data.id || !data.body) throw new Error(data.error ?? 'Could not load the waiver')
-        setWaiverText({ id: data.id, label: data.label ?? '', body: data.body })
-      })
-      .catch(() => setWaiverLoadError('We couldn’t load the waiver. Please refresh the page and try again.'))
-  }
-
   function goToWaiver() {
     if (!form.name || !form.email || !form.phone) return
     setSubmitError(null)
@@ -250,13 +212,7 @@ export default function ClassBookingWidget({
   }
 
   const isKidsClass = selectedClass?.level === 'Ages 5–14'
-  const signatureMatches = sameName(waiverForm.signature, form.name)
-  const waiverReady =
-    waiverForm.agreed &&
-    signatureMatches &&
-    waiverForm.emergencyName.trim() !== '' &&
-    waiverForm.emergencyPhone.replace(/\D/g, '').length >= 10 &&
-    (!isKidsClass || (waiverForm.childFirstName.trim() !== '' && waiverForm.childLastName.trim() !== '' && waiverForm.childDob !== ''))
+  const waiverReady = isWaiverReady(waiverForm, { forChild: isKidsClass, signerName: form.name })
 
   async function submitBooking() {
     if (!selectedClass || !selectedSlot) return
@@ -279,16 +235,7 @@ export default function ClassBookingWidget({
           customerEmail: form.email,
           customerPhone: form.phone,
           attribution: getStoredAttribution(),
-          waiver: {
-            waiverVersionId: waiverText.id,
-            child: isKidsClass
-              ? { firstName: waiverForm.childFirstName, lastName: waiverForm.childLastName, dateOfBirth: waiverForm.childDob }
-              : undefined,
-            emergencyContactName: waiverForm.emergencyName,
-            emergencyContactPhone: waiverForm.emergencyPhone,
-            signatureName: waiverForm.signature,
-            agreed: waiverForm.agreed,
-          },
+          waiver: toWaiverPayload(waiverForm, waiverText, isKidsClass),
         }),
       })
       const data = (await res.json()) as { booking?: { id: string; startAt?: string }; error?: string }
@@ -547,131 +494,16 @@ export default function ClassBookingWidget({
             </div>
 
             <div className="bg-zinc-900 border border-white/10 rounded-xl p-6 flex flex-col gap-5">
-              {isKidsClass && (
-                <fieldset className="flex flex-col gap-3">
-                  <legend className="text-sm font-black text-white mb-2">Who&apos;s training?</legend>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label htmlFor="child-first" className="block text-sm font-semibold text-gray-300 mb-1.5">Child&apos;s first name</label>
-                      <input
-                        id="child-first"
-                        type="text"
-                        autoCapitalize="words"
-                        value={waiverForm.childFirstName}
-                        onChange={e => setWaiverForm(w => ({ ...w, childFirstName: e.target.value }))}
-                        className="w-full bg-zinc-950 border border-white/10 rounded-lg px-4 py-2.5 text-white placeholder-gray-600 focus:outline-none focus:border-teal-500 transition-colors"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="child-last" className="block text-sm font-semibold text-gray-300 mb-1.5">Child&apos;s last name</label>
-                      <input
-                        id="child-last"
-                        type="text"
-                        autoCapitalize="words"
-                        value={waiverForm.childLastName}
-                        onChange={e => setWaiverForm(w => ({ ...w, childLastName: e.target.value }))}
-                        className="w-full bg-zinc-950 border border-white/10 rounded-lg px-4 py-2.5 text-white placeholder-gray-600 focus:outline-none focus:border-teal-500 transition-colors"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label htmlFor="child-dob" className="block text-sm font-semibold text-gray-300 mb-1.5">Child&apos;s date of birth</label>
-                    <input
-                      id="child-dob"
-                      type="date"
-                      value={waiverForm.childDob}
-                      max={isoDate(new Date())}
-                      onChange={e => setWaiverForm(w => ({ ...w, childDob: e.target.value }))}
-                      className="w-full sm:w-60 bg-zinc-950 border border-white/10 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:border-teal-500 transition-colors [color-scheme:dark]"
-                    />
-                  </div>
-                  <p className="text-xs text-gray-500">You&apos;re signing on your child&apos;s behalf as their parent or guardian.</p>
-                </fieldset>
-              )}
-
-              <fieldset className="flex flex-col gap-3">
-                <legend className="text-sm font-black text-white mb-2">Emergency contact</legend>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="ec-name" className="block text-sm font-semibold text-gray-300 mb-1.5">Name</label>
-                    <input
-                      id="ec-name"
-                      type="text"
-                      autoCapitalize="words"
-                      value={waiverForm.emergencyName}
-                      onChange={e => setWaiverForm(w => ({ ...w, emergencyName: e.target.value }))}
-                      className="w-full bg-zinc-950 border border-white/10 rounded-lg px-4 py-2.5 text-white placeholder-gray-600 focus:outline-none focus:border-teal-500 transition-colors"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="ec-phone" className="block text-sm font-semibold text-gray-300 mb-1.5">Phone</label>
-                    <input
-                      id="ec-phone"
-                      type="tel"
-                      inputMode="tel"
-                      placeholder="(226) 555-0100"
-                      value={waiverForm.emergencyPhone}
-                      onChange={e => setWaiverForm(w => ({ ...w, emergencyPhone: formatPhoneInput(e.target.value) }))}
-                      className="w-full bg-zinc-950 border border-white/10 rounded-lg px-4 py-2.5 text-white placeholder-gray-600 focus:outline-none focus:border-teal-500 transition-colors"
-                    />
-                  </div>
-                </div>
-              </fieldset>
-
-              <div>
-                <p className="text-sm font-black text-white mb-2">Waiver</p>
-                {waiverLoadError && (
-                  <p className="text-red-400 text-sm bg-red-400/10 border border-red-400/20 rounded-lg px-3 py-2">{waiverLoadError}</p>
-                )}
-                {!waiverText && !waiverLoadError && <p className="text-gray-500 text-sm">Loading waiver…</p>}
-                {waiverText && (
-                  <div
-                    tabIndex={0}
-                    aria-label="Waiver text"
-                    className="h-64 overflow-y-auto bg-zinc-950 border border-white/10 rounded-lg px-4 py-3 text-xs leading-relaxed text-gray-300 whitespace-pre-wrap focus:outline-none focus:border-teal-500"
-                  >
-                    {waiverText.body}
-                  </div>
-                )}
-              </div>
-
-              <label className="flex items-start gap-3 text-sm text-gray-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={waiverForm.agreed}
-                  onChange={e => setWaiverForm(w => ({ ...w, agreed: e.target.checked }))}
-                  className="mt-0.5 w-4 h-4 accent-teal-500 shrink-0"
-                />
-                <span>
-                  I have read and agree to the waiver above{isKidsClass ? ' on behalf of my child' : ''}, including the
-                  release of liability, assumption of risk and all acknowledgements.
-                </span>
-              </label>
-
-              <div>
-                <label htmlFor="signature" className="block text-sm font-semibold text-gray-300 mb-1.5">
-                  Type your full name to sign
-                </label>
-                <input
-                  id="signature"
-                  type="text"
-                  autoCapitalize="words"
-                  autoComplete="off"
-                  placeholder={form.name}
-                  value={waiverForm.signature}
-                  onChange={e => setWaiverForm(w => ({ ...w, signature: e.target.value }))}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
-                      void submitBooking()
-                    }
-                  }}
-                  className="w-full bg-zinc-950 border border-white/10 rounded-lg px-4 py-2.5 text-white font-semibold italic placeholder-gray-700 focus:outline-none focus:border-teal-500 transition-colors"
-                />
-                {waiverForm.signature.trim() !== '' && !signatureMatches && (
-                  <p className="text-xs text-amber-300 mt-1.5">Must match the name you entered: {form.name}</p>
-                )}
-              </div>
+              <WaiverFields
+                value={waiverForm}
+                onChange={setWaiverForm}
+                forChild={isKidsClass}
+                signerName={form.name}
+                waiverText={waiverText}
+                loadError={waiverLoadError}
+                onSubmit={() => void submitBooking()}
+                idPrefix="trial-waiver"
+              />
 
               {submitError && (
                 <p className="text-red-400 text-sm bg-red-400/10 border border-red-400/20 rounded-lg px-3 py-2">{submitError}</p>
