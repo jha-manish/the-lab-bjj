@@ -78,6 +78,23 @@ The cache-clear endpoint returns `404` in production.
 
 Press **Sync from Square** to copy in every Square subscription at the gym's location and refresh status, plan, paid-through and cancellation dates. It only adds and updates rows in the database; nothing is deleted and nothing is written to Square. New subscriptions are matched to an existing person by Square customer ID, then by email (preferring the person whose name matches, when several share an email).
 
+### Square webhooks (automatic updates)
+
+`/api/square/webhook` keeps subscription memberships current on its own: when Square reports a new subscription, a change (cancel, pause, resume, plan change) or a paid invoice, it re-reads that subscription from Square and applies the same update as **Sync from Square**. Every event is stored in the `square_events` table and processed once; if processing fails the endpoint replies with an error so Square retries (for up to 24 hours). **Sync from Square** stays useful as a catch-up.
+
+Setup, once:
+
+1. In the [Square Developer Console](https://developer.squareup.com/apps), open the app whose access token the site uses → **Webhooks → Subscriptions → Add subscription** (Production).
+2. URL: `https://labjiujitsu.com/api/square/webhook` (exactly the address the site is served from).
+3. Events: `subscription.created`, `subscription.updated`, `invoice.payment_made`.
+4. Save, then copy the subscription's **Signature key**.
+5. In Cloudflare Pages → the project → **Settings → Variables and Secrets** (Production), add:
+   - `SQUARE_WEBHOOK_SIGNATURE_KEY` = the signature key (as a secret)
+   - `SQUARE_WEBHOOK_URL` = `https://labjiujitsu.com/api/square/webhook` (the same URL as step 2; the signature covers it)
+6. Redeploy, then use **Send test event** in Square: it should get a 200. (Test events use made-up ids, so nothing changes in the database.)
+
+The webhook must not sit behind Cloudflare Access — only `/admin` and `/api/admin` should.
+
 ### Importing old Google Form waivers
 
 Waivers signed on the old Google Form (THE JIU-JITSU LAB WAIVER) are brought in from a CSV export:

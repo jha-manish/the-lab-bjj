@@ -100,8 +100,31 @@ async function fetchCustomers(customerIds: string[]): Promise<Map<string, Square
 }
 
 export async function fetchSquareMembers(): Promise<SquareMembersData> {
-  const raw = await searchAllSubscriptions()
+  return withPlansAndCustomers(await searchAllSubscriptions())
+}
 
+/**
+ * Loads specific subscriptions (e.g. the ones a webhook mentions), skipping any
+ * that don't exist or belong to another location.
+ */
+export async function fetchSquareSubscriptionsById(ids: string[]): Promise<SquareMembersData> {
+  const raw: Raw[] = []
+  for (const id of Array.from(new Set(ids))) {
+    const res = await squareFetch(`/subscriptions/${encodeURIComponent(id)}`, { cache: 'no-store' })
+    // 400 is what Square returns for an id it doesn't recognise (e.g. its dashboard's test events).
+    if (res.status === 404 || res.status === 400) {
+      console.warn(`Square subscription ${id} not found (${res.status}); skipping`)
+      continue
+    }
+    if (!res.ok) throw new Error(`Square subscription ${id} ${res.status}: ${await res.text()}`)
+    const sub = ((await res.json()) as Raw).subscription as Raw | undefined
+    if (sub && sub.location_id === LOCATION_ID) raw.push(sub)
+  }
+  return withPlansAndCustomers(raw)
+}
+
+async function withPlansAndCustomers(raw: Raw[]): Promise<SquareMembersData> {
+  if (raw.length === 0) return { subscriptions: [], customers: new Map() }
   const variationIds = Array.from(new Set(raw.map((s) => s.plan_variation_id as string).filter(Boolean)))
   const customerIds = Array.from(new Set(raw.map((s) => s.customer_id as string).filter(Boolean)))
   const [planNames, customers] = await Promise.all([fetchPlanNames(variationIds), fetchCustomers(customerIds)])

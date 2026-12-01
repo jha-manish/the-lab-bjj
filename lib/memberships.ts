@@ -47,19 +47,30 @@ export async function recordSubscriptionMembership(
 ): Promise<string> {
   const id = crypto.randomUUID()
   const now = new Date().toISOString()
-  await db
+  // A Square webhook can arrive before this runs and insert the row from Square's
+  // data (attached to the payer). The site knows who actually trains, so it wins
+  // on person/payer/price; status and dates from Square are kept (they're as new or newer).
+  const row = await db
     .prepare(
       `INSERT INTO memberships (id, person_id, payer_id, kind, plan_name, status, start_date, price_cents, currency,
          square_subscription_id, square_plan_variation_id, last_synced_at, created_at, updated_at)
-       VALUES (?, ?, ?, 'subscription', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, 'subscription', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (square_subscription_id) DO UPDATE SET
+         person_id = excluded.person_id,
+         payer_id = excluded.payer_id,
+         price_cents = COALESCE(excluded.price_cents, memberships.price_cents),
+         currency = excluded.currency,
+         square_plan_variation_id = excluded.square_plan_variation_id,
+         updated_at = excluded.updated_at
+       RETURNING id`,
     )
     .bind(
       id, input.personId, input.payerId, input.planName, membershipStatusFromSquare(input.squareStatus),
       input.startDate ?? torontoDate(), input.priceCents ?? null, input.currency ?? 'CAD',
       input.squareSubscriptionId, input.squarePlanVariationId, now, now, now,
     )
-    .run()
-  return id
+    .first<{ id: string }>()
+  return row?.id ?? id
 }
 
 /** Adds a pre-paid duration to a 'YYYY-MM-DD' date. The membership runs through the day before. */
