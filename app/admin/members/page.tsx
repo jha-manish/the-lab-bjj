@@ -1,9 +1,10 @@
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import MembersTable from '@/components/admin/MembersTable'
+import ImportWaiversButton from '@/components/admin/ImportWaiversButton'
 import SyncSquareButton from '@/components/admin/SyncSquareButton'
 import { checkAdminAccess } from '@/lib/admin/access'
-import { loadMembers, type Member } from '@/lib/admin/members'
+import { hasImportedFormWaivers, loadMembers, type Member } from '@/lib/admin/members'
 import { lastSquareSync } from '@/lib/admin/square-sync'
 import { getDb } from '@/lib/db'
 
@@ -29,10 +30,11 @@ export default async function AdminMembersPage() {
 
   let members: Member[] = []
   let lastSync: string | null = null
+  let formWaiversImported = false
   let loadError: string | undefined
   try {
     const db = getDb()
-    ;[members, lastSync] = await Promise.all([loadMembers(db), lastSquareSync(db)])
+    ;[members, lastSync, formWaiversImported] = await Promise.all([loadMembers(db), lastSquareSync(db), hasImportedFormWaivers(db)])
   } catch (err) {
     console.error('Member list load failed', err)
     loadError = err instanceof Error ? err.message : 'Unknown error'
@@ -47,11 +49,14 @@ export default async function AdminMembersPage() {
             <h1 className="text-4xl font-black">Members</h1>
             <p className="text-xs text-gray-500 mt-2">Signed in as {access.email}</p>
           </div>
-          <div className="flex flex-col sm:items-end gap-1">
-            <SyncSquareButton />
-            <p className="text-xs text-gray-500">
-              {lastSync ? `Square subscriptions last checked ${formatTimestamp(lastSync)}` : 'Square subscriptions not synced yet'}
-            </p>
+          <div className="flex flex-col sm:items-end gap-3">
+            <div className="flex flex-col sm:items-end gap-1">
+              <SyncSquareButton />
+              <p className="text-xs text-gray-500">
+                {lastSync ? `Square subscriptions last checked ${formatTimestamp(lastSync)}` : 'Square subscriptions not synced yet'}
+              </p>
+            </div>
+            <ImportWaiversButton />
           </div>
         </div>
 
@@ -63,7 +68,13 @@ export default async function AdminMembersPage() {
         {!loadError && !lastSync && (
           <div className="mb-4 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
             Square subscribers aren&apos;t in the database yet. Press <strong>Sync from Square</strong> to add them.
-            Waivers signed on the old Google Form aren&apos;t imported yet, so older members show as missing a waiver.
+          </div>
+        )}
+        {!loadError && !formWaiversImported && (
+          <div className="mb-4 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
+            Waivers signed on the old Google Form aren&apos;t imported yet, so older members show as missing a waiver. Open the
+            form&apos;s responses sheet, choose <strong>File → Download → Comma-separated values (.csv)</strong>, then use{' '}
+            <strong>Import Google Form waivers</strong>. Importing the same file again is safe.
           </div>
         )}
 

@@ -13,6 +13,7 @@
 import type { D1Database, D1PreparedStatement } from '@/lib/db'
 import { membershipStatusFromSquare } from '@/lib/memberships'
 import type { SquareMembersData } from '@/lib/admin/square-members'
+import { namesAgree } from '@/lib/admin/waiver-import'
 
 export interface SyncResult {
   subscriptions: number
@@ -35,19 +36,28 @@ export async function syncSquareSubscriptions(db: D1Database, square: SquareMemb
   const now = new Date().toISOString()
   const [people, memberships] = await Promise.all([
     db
-      .prepare('SELECT id, email, guardian_id, square_customer_id FROM people')
-      .all<{ id: string; email: string | null; guardian_id: string | null; square_customer_id: string | null }>(),
+      .prepare('SELECT id, first_name, last_name, email, guardian_id, square_customer_id FROM people ORDER BY created_at')
+      .all<{
+        id: string
+        first_name: string
+        last_name: string
+        email: string | null
+        guardian_id: string | null
+        square_customer_id: string | null
+      }>(),
     db
       .prepare('SELECT id, square_subscription_id FROM memberships WHERE square_subscription_id IS NOT NULL')
       .all<{ id: string; square_subscription_id: string }>(),
   ])
 
   const personBySquareId = new Map<string, string>()
-  const unlinkedAdultByEmail = new Map<string, string>()
+  // Several people can share an email (e.g. a parent who filled the waiver form in for a child).
+  const unlinkedAdultsByEmail = new Map<string, { id: string; first_name: string; last_name: string }[]>()
   for (const p of people.results) {
     if (p.square_customer_id) personBySquareId.set(p.square_customer_id, p.id)
-    else if (p.email && !p.guardian_id && !unlinkedAdultByEmail.has(p.email.toLowerCase())) {
-      unlinkedAdultByEmail.set(p.email.toLowerCase(), p.id)
+    else if (p.email && !p.guardian_id) {
+      const key = p.email.toLowerCase()
+      unlinkedAdultsByEmail.set(key, [...(unlinkedAdultsByEmail.get(key) ?? []), p])
     }
   }
   const membershipBySubscription = new Map(memberships.results.map((m) => [m.square_subscription_id, m.id]))
@@ -78,10 +88,11 @@ export async function syncSquareSubscriptions(db: D1Database, square: SquareMemb
 
     if (!personId) {
       const email = customer?.email?.toLowerCase()
-      const byEmail = email ? unlinkedAdultByEmail.get(email) : undefined
+      const candidates = email ? (unlinkedAdultsByEmail.get(email) ?? []) : []
+      const byEmail = (customer?.name && candidates.find((p) => namesAgree(customer.name!, p))) || candidates[0]
       if (byEmail) {
-        personId = byEmail
-        unlinkedAdultByEmail.delete(email!)
+        personId = byEmail.id
+        unlinkedAdultsByEmail.set(email!, candidates.filter((p) => p !== byEmail))
         statements.push(
           db
             .prepare('UPDATE people SET square_customer_id = ?, phone = COALESCE(phone, ?), updated_at = ? WHERE id = ?')

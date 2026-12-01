@@ -76,9 +76,16 @@ The cache-clear endpoint returns `404` in production.
 - **Waivers**: the latest signature per person (date, and whether it was signed on the website).
 - **Trial bookings** made on the site.
 
-Press **Sync from Square** to copy in every Square subscription at the gym's location and refresh status, plan, paid-through and cancellation dates. It only adds and updates rows in the database; nothing is deleted and nothing is written to Square. New subscriptions are matched to an existing person by Square customer ID, then by email.
+Press **Sync from Square** to copy in every Square subscription at the gym's location and refresh status, plan, paid-through and cancellation dates. It only adds and updates rows in the database; nothing is deleted and nothing is written to Square. New subscriptions are matched to an existing person by Square customer ID, then by email (preferring the person whose name matches, when several share an email).
 
-Waivers signed on the old Google Form aren't imported yet, so members who signed only there show as "Missing".
+### Importing old Google Form waivers
+
+Waivers signed on the old Google Form (THE JIU-JITSU LAB WAIVER) are brought in from a CSV export:
+
+1. Open the form's responses sheet (owned by admin@labjiujitsu.com) and choose **File → Download → Comma-separated values (.csv)**.
+2. On `/admin/members`, press **Import Google Form waivers (CSV)** and pick the file.
+
+Each response is saved as a signature against the Google Form waiver version, with its original timestamp (read as Toronto time). It's matched to an existing adult with the same email whose first name agrees (e.g. Matt/Matthew); otherwise a new person is created. Responses whose email is on file under a different name (often a parent filling it in for a child) are added as new people and listed after the import, so staff can check them. Contact details only fill blanks. Rows already imported are skipped, so uploading the same or a newer export again is safe. The CSV is read once and not stored.
 
 ### Lock it down with Cloudflare Access (required)
 

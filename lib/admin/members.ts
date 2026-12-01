@@ -189,3 +189,9 @@ export async function loadMembers(db: D1Database, today = torontoToday()): Promi
 
   return members.sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || a.name.localeCompare(b.name))
 }
+
+/** Whether any waivers from the old Google Form have been imported, for the page's setup banner. */
+export async function hasImportedFormWaivers(db: D1Database): Promise<boolean> {
+  const row = await db.prepare("SELECT 1 AS found FROM waivers WHERE source = 'google_form_import' LIMIT 1").first<{ found: number }>()
+  return Boolean(row)
+}
