@@ -10,6 +10,9 @@ import {
   throwSquareApiError,
   validateMembershipCheckout,
 } from '@/lib/square'
+import { getDb } from '@/lib/db'
+import { isYouthPlanName, recordPrepaidMembership } from '@/lib/memberships'
+import { parseWaiverSubmission, recordWaiver, WaiverValidationError, type WaiverSubmission } from '@/lib/waivers'
 
 export async function POST(request: NextRequest) {
   try {
@@ -22,6 +25,7 @@ export async function POST(request: NextRequest) {
       note?: string
       itemVariationId?: string
       discountId?: string
+      waiver?: unknown
     }
 
     const { sourceId, amountMoney, customerName, customerEmail, customerPhone, note, itemVariationId, discountId } = body
@@ -30,16 +34,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Missing required payment fields' }, { status: 400 })
     }
 
-    const customerId = await findOrCreateCustomer(customerEmail, customerName, customerPhone)
     let validatedAmountMoney: { amount: number; currency: string }
     let validatedNote = note ?? 'The Jiu-Jitsu Lab purchase'
+    let checkout: Awaited<ReturnType<typeof validateMembershipCheckout>> | undefined
+    let waiver: WaiverSubmission | undefined
 
     if (itemVariationId || discountId) {
       if (!itemVariationId) {
         return NextResponse.json({ error: 'Missing membership variation' }, { status: 400 })
       }
 
-      let checkout: Awaited<ReturnType<typeof validateMembershipCheckout>>
       try {
         checkout = await validateMembershipCheckout(itemVariationId, discountId)
       } catch (err) {
@@ -55,10 +59,43 @@ export async function POST(request: NextRequest) {
         currency: checkout.currency,
       }
       validatedNote = `${checkout.discount ? 'Pre-paid' : 'Monthly'} membership: ${checkout.membershipName}`
+
+      // Every membership needs a signed waiver; kids' memberships are signed by the parent for the child.
+      try {
+        waiver = parseWaiverSubmission(body.waiver, {
+          requireChild: isYouthPlanName(checkout.membershipName),
+          bookerName: customerName,
+        })
+      } catch (err) {
+        if (err instanceof WaiverValidationError) return NextResponse.json({ error: err.message }, { status: 400 })
+        throw err
+      }
     } else if (!amountMoney || !Number.isFinite(amountMoney.amount) || amountMoney.amount <= 0) {
       return NextResponse.json({ error: 'Missing payment amount' }, { status: 400 })
     } else {
       validatedAmountMoney = amountMoney
+    }
+
+    const customerId = await findOrCreateCustomer(customerEmail, customerName, customerPhone)
+
+    // Save the waiver before charging the card: if this fails, nothing is charged.
+    let recorded: Awaited<ReturnType<typeof recordWaiver>> | undefined
+    if (waiver) {
+      try {
+        recorded = await recordWaiver(getDb(), {
+          booker: { name: customerName, email: customerEmail, phone: customerPhone, squareCustomerId: customerId },
+          waiver,
+          ipAddress: request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim(),
+          userAgent: request.headers.get('user-agent'),
+        })
+      } catch (err) {
+        if (err instanceof WaiverValidationError) return NextResponse.json({ error: err.message }, { status: 409 })
+        console.error('Waiver save failed:', err)
+        return NextResponse.json(
+          { error: 'We could not save your waiver, so your card was not charged. Please try again in a moment or contact us for help.' },
+          { status: 500 },
+        )
+      }
     }
 
     const payRes = await squareFetch('/payments', {
@@ -85,6 +122,24 @@ export async function POST(request: NextRequest) {
     }
 
     const data = (await payRes.json()) as { payment?: { id: string } }
+
+    if (checkout && recorded && data.payment?.id) {
+      // The payment already went through in Square; a failure here only loses our copy, so log and carry on.
+      try {
+        await recordPrepaidMembership(getDb(), {
+          personId: recorded.participantId,
+          payerId: recorded.bookerId,
+          planName: checkout.discount ? `${checkout.membershipName} (${checkout.discount.name})` : checkout.membershipName,
+          squarePaymentId: data.payment.id,
+          duration: checkout.duration,
+          priceCents: checkout.totalAmountCents,
+          currency: checkout.currency,
+        })
+      } catch (err) {
+        console.error(`Membership record save failed for payment ${data.payment.id}:`, err)
+      }
+    }
+
     return NextResponse.json({ payment: data.payment })
   } catch (err) {
     console.error('Square payment error:', err)

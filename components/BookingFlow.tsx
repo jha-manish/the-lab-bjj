@@ -5,6 +5,8 @@ import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { trackAppointmentBooked, trackPurchase } from '@/lib/analytics'
+import { isYouthPlanName } from '@/lib/memberships'
+import WaiverFields, { EMPTY_WAIVER_FORM, formatPhoneInput, isWaiverReady, toWaiverPayload, useCurrentWaiver } from '@/components/WaiverFields'
 
 declare global {
   interface Window {
@@ -111,17 +113,6 @@ function getNext7Days() {
     days.push(d)
   }
   return days
-}
-
-function formatPhoneInput(value: string) {
-  const digits = value.replace(/\D/g, '').replace(/^1(?=\d{10})/, '').slice(0, 10)
-  const areaCode = digits.slice(0, 3)
-  const prefix = digits.slice(3, 6)
-  const lineNumber = digits.slice(6, 10)
-
-  if (digits.length <= 3) return areaCode ? `(${areaCode}` : ''
-  if (digits.length <= 6) return `(${areaCode}) ${prefix}`
-  return `(${areaCode}) ${prefix}-${lineNumber}`
 }
 
 function formatNameInput(value: string) {
@@ -259,7 +250,7 @@ export default function BookingFlow({
     initialAmount
   )
 
-  const [step, setStep] = useState<'category' | 'service' | 'datetime' | 'details' | 'payment' | 'confirm'>(
+  const [step, setStep] = useState<'category' | 'service' | 'datetime' | 'details' | 'waiver' | 'payment' | 'confirm'>(
     initialCategory
       ? initialSelection
         ? CATEGORY_META[initialCategory].bookable ? 'datetime' : 'details'
@@ -283,6 +274,8 @@ export default function BookingFlow({
   const [processing, setProcessing] = useState(false)
   const [error, setError] = useState('')
   const [confirmData, setConfirmData] = useState<{ id: string; startAt?: string } | null>(null)
+  const [waiverForm, setWaiverForm] = useState(EMPTY_WAIVER_FORM)
+  const { waiverText, loadError: waiverLoadError, load: loadWaiverText } = useCurrentWaiver()
 
   const nameInputRef = useRef<HTMLInputElement>(null)
   const emailInputRef = useRef<HTMLInputElement>(null)
@@ -293,6 +286,9 @@ export default function BookingFlow({
   const activePrepaidPurchase =
     initialPrepaidPurchase && selectedVariation?.id === initialPrepaidPurchase.variationId ? initialPrepaidPurchase : undefined
   const membershipPurchase = category === 'memberships' && !bookable && !freeTrial
+  // Memberships need a signed waiver before payment; kids' memberships are signed by the parent.
+  const waiverForChild = membershipPurchase && isYouthPlanName(getCatalogDisplayName(selectedItem) ?? '')
+  const waiverReady = isWaiverReady(waiverForm, { forChild: waiverForChild, signerName: name })
   const backButtonClass = 'flex items-center gap-1.5 text-sm font-semibold text-gray-400 hover:text-white bg-zinc-800 hover:bg-zinc-700 border border-white/10 px-3 py-1.5 rounded-lg transition-colors'
   const categoryBackButton = (
     <button onClick={() => { setStep('category'); setCategory(null); setItems([]) }} className={backButtonClass}>← Back</button>
@@ -412,6 +408,7 @@ export default function BookingFlow({
 
   async function handlePay() {
     if (!cardInstance) return
+    if (membershipPurchase && (!waiverText || !waiverReady)) return
     setError('')
     setProcessing(true)
     try {
@@ -472,6 +469,7 @@ export default function BookingFlow({
               ? {
                   itemVariationId: selectedVariation?.id,
                   discountId: prepaidPurchase?.discountId,
+                  waiver: waiverText ? toWaiverPayload(waiverForm, waiverText, waiverForChild) : undefined,
                 }
               : { amountMoney }),
             note: `${CATEGORY_META[category!].label}: ${selectedItem?.itemData?.name} - ${selectedVariation?.itemVariationData?.name}`,
@@ -535,6 +533,13 @@ export default function BookingFlow({
     if (!name || !email || !phone || processing) return
     if (freeTrial) {
       void handleBook()
+      return
+    }
+
+    if (membershipPurchase) {
+      setError('')
+      setStep('waiver')
+      loadWaiverText()
       return
     }
 
@@ -870,7 +875,7 @@ export default function BookingFlow({
         <div onKeyDown={handleDetailsKeyboardLoop} className="flex flex-col gap-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-semibold mb-2">Full name</label>
+              <label className="block text-sm font-semibold mb-2">{waiverForChild ? 'Your full name (parent or guardian)' : 'Full name'}</label>
               <input
                 ref={nameInputRef}
                 required
@@ -928,10 +933,45 @@ export default function BookingFlow({
           >
             {freeTrial
               ? (processing ? 'Booking…' : 'Book My Free Trial →')
-              : 'Continue to Payment →'}
+              : membershipPurchase ? 'Continue to waiver →' : 'Continue to Payment →'}
           </button>
         </div>
 
+      </div>
+    )
+  }
+
+  // ── Step: Waiver (memberships only) ─────────────────────────────────────────
+  if (step === 'waiver') {
+    return (
+      <div className="flex flex-col gap-6">
+        <div className="flex items-center gap-3">
+          <button onClick={() => setStep('details')} className={backButtonClass}>← Back</button>
+          <h2 className="text-2xl font-black">Sign the Waiver</h2>
+        </div>
+
+        <div className="bg-zinc-900 border border-white/10 rounded-xl p-4 text-sm text-white font-semibold">
+          {getMembershipPlanName(selectedItem, activePrepaidPurchase)}
+        </div>
+
+        <WaiverFields
+          value={waiverForm}
+          onChange={setWaiverForm}
+          forChild={waiverForChild}
+          signerName={name}
+          waiverText={waiverText}
+          loadError={waiverLoadError}
+          onSubmit={() => { if (waiverText && waiverReady) setStep('payment') }}
+          idPrefix="prepaid-waiver"
+        />
+
+        <button
+          disabled={!waiverText || !waiverReady}
+          onClick={() => setStep('payment')}
+          className="bg-teal-500 hover:bg-teal-400 disabled:opacity-40 disabled:cursor-not-allowed text-black font-black px-8 py-4 rounded text-lg transition-colors"
+        >
+          Sign &amp; continue to payment →
+        </button>
       </div>
     )
   }
@@ -944,7 +984,7 @@ export default function BookingFlow({
     return (
       <div className="flex flex-col gap-6">
         <div className="flex items-center gap-3">
-          <button onClick={() => setStep('details')} className="flex items-center gap-1.5 text-sm font-semibold text-gray-400 hover:text-white bg-zinc-800 hover:bg-zinc-700 border border-white/10 px-3 py-1.5 rounded-lg transition-colors">← Back</button>
+          <button onClick={() => setStep(membershipPurchase ? 'waiver' : 'details')} className="flex items-center gap-1.5 text-sm font-semibold text-gray-400 hover:text-white bg-zinc-800 hover:bg-zinc-700 border border-white/10 px-3 py-1.5 rounded-lg transition-colors">← Back</button>
           <h2 className="text-2xl font-black">Payment</h2>
         </div>
 
@@ -967,6 +1007,12 @@ export default function BookingFlow({
           </span>
         </div>
 
+        {membershipPurchase && (
+          <p className="self-start inline-flex items-center gap-2 text-xs text-teal-300 bg-teal-500/10 border border-teal-500/30 rounded-full px-3 py-1">
+            ✓ Waiver ready{waiverForChild && waiverForm.childFirstName ? ` for ${waiverForm.childFirstName}` : ''} · saved when you pay
+          </p>
+        )}
+
         {error && <p className="text-red-400 text-sm">{error}</p>}
 
         <div>
@@ -979,7 +1025,7 @@ export default function BookingFlow({
         </div>
 
         <button
-          disabled={!cardReady || processing}
+          disabled={!cardReady || processing || (membershipPurchase && !waiverReady)}
           onClick={handlePay}
           className="bg-teal-500 hover:bg-teal-400 disabled:opacity-40 disabled:cursor-not-allowed text-black font-black px-8 py-4 rounded text-lg transition-colors"
         >
@@ -1008,6 +1054,11 @@ export default function BookingFlow({
         </p>
         {confirmData?.id && (
           <p className="text-gray-500 text-xs">Reference: {confirmData.id}</p>
+        )}
+        {membershipPurchase && (
+          <p className="inline-flex items-center gap-2 text-sm text-teal-300 bg-teal-500/10 border border-teal-500/30 rounded-full px-4 py-1.5">
+            ✓ Waiver signed{waiverForChild && waiverForm.childFirstName ? ` for ${waiverForm.childFirstName}` : ''}
+          </p>
         )}
         <Link
           href="/"

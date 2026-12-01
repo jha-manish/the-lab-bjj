@@ -61,3 +61,51 @@ export async function recordSubscriptionMembership(
     .run()
   return id
 }
+
+/** Adds a pre-paid duration to a 'YYYY-MM-DD' date. The membership runs through the day before. */
+export function prepaidEndDate(startDate: string, duration: { quantity: number; unit: 'day' | 'week' | 'month' | 'year' }) {
+  const [y, m, d] = startDate.split('-').map(Number)
+  const end = new Date(Date.UTC(y, m - 1, d, 12))
+  if (duration.unit === 'day') end.setUTCDate(end.getUTCDate() + duration.quantity)
+  if (duration.unit === 'week') end.setUTCDate(end.getUTCDate() + duration.quantity * 7)
+  if (duration.unit === 'month' || duration.unit === 'year') {
+    const months = duration.unit === 'year' ? duration.quantity * 12 : duration.quantity
+    const target = new Date(Date.UTC(y, m - 1 + months, 1, 12))
+    // Clamp to the last day of the target month (Jan 31 + 1 month → Feb 28/29).
+    const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0, 12)).getUTCDate()
+    end.setTime(Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), Math.min(d, lastDay), 12))
+  }
+  end.setUTCDate(end.getUTCDate() - 1)
+  return end.toISOString().slice(0, 10)
+}
+
+export async function recordPrepaidMembership(
+  db: D1Database,
+  input: {
+    personId: string
+    payerId: string
+    planName: string
+    squarePaymentId: string
+    duration: { quantity: number; unit: 'day' | 'week' | 'month' | 'year' }
+    priceCents: number
+    currency?: string
+    startDate?: string
+  },
+): Promise<string> {
+  const id = crypto.randomUUID()
+  const now = new Date().toISOString()
+  const startDate = input.startDate ?? torontoDate()
+  const endDate = prepaidEndDate(startDate, input.duration)
+  await db
+    .prepare(
+      `INSERT INTO memberships (id, person_id, payer_id, kind, plan_name, status, start_date, end_date, paid_through_date,
+         price_cents, currency, square_payment_id, last_synced_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'prepaid', ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      id, input.personId, input.payerId, input.planName, startDate, endDate, endDate,
+      input.priceCents, input.currency ?? 'CAD', input.squarePaymentId, now, now, now,
+    )
+    .run()
+  return id
+}
