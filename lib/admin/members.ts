@@ -1,139 +1,189 @@
-// Joins Square subscribers with Google Form (waiver/membership) submissions
-// into one member list. People are matched by email first, then by phone.
+// Builds the staff member list from the `thelab` D1 database: everyone who
+// trains (has a membership or a signed waiver), their best membership, latest
+// waiver and emergency contact. Kids show their parent's contact details.
 
-import type { FormResponse } from './form-responses'
-import type { SquareCustomer, SquareMembersData, SquareSubscription } from './square-members'
+import type { D1Database } from '@/lib/db'
 
-export type MembershipStatus = 'Active' | 'Paused' | 'Pending' | 'Cancelled' | 'No subscription'
+export type MemberStatus = 'Active' | 'Paused' | 'Pending' | 'Expired' | 'Cancelled' | 'No membership'
 
 export interface Member {
   key: string
   name: string
   email?: string
   phone?: string
-  status: MembershipStatus
+  /** Set for kids: the parent/guardian whose contact details are shown. */
+  guardianName?: string
+  age?: number
+  status: MemberStatus
   plan?: string
+  kind?: 'subscription' | 'prepaid' | 'drop_in' | 'comp'
   startDate?: string
-  /** Date the current paid period runs to (Square's charged_through_date). */
+  /** Subscriptions: Square's paid-through date. Pre-paid: the last day covered. */
   paidThrough?: string
-  canceledDate?: string
-  otherSubscriptions: { planName: string; status: MembershipStatus }[]
+  /** Cancellation date (subscriptions) or end date (pre-paid). */
+  endDate?: string
+  /** Set when someone else pays (e.g. a parent). */
+  payerName?: string
+  otherMemberships: { plan: string; status: MemberStatus }[]
   waiverSignedAt?: string
+  waiverSource?: string
   emergencyContact?: string
   emergencyPhone?: string
+  trialBookings: number
   squareCustomerId?: string
 }
 
-const STATUS_RANK: Record<MembershipStatus, number> = {
+export const MEMBER_STATUSES: MemberStatus[] = ['Active', 'Paused', 'Pending', 'Expired', 'Cancelled', 'No membership']
+
+const STATUS_RANK: Record<MemberStatus, number> = {
   Active: 0,
   Paused: 1,
   Pending: 2,
-  Cancelled: 3,
-  'No subscription': 4,
+  Expired: 3,
+  Cancelled: 4,
+  'No membership': 5,
 }
 
-export function toMembershipStatus(squareStatus: string): MembershipStatus {
-  switch (squareStatus) {
-    case 'ACTIVE':
+interface PersonRow {
+  id: string
+  first_name: string
+  last_name: string
+  email: string | null
+  phone: string | null
+  date_of_birth: string | null
+  guardian_id: string | null
+  square_customer_id: string | null
+  emergency_contact_name: string | null
+  emergency_contact_phone: string | null
+}
+
+interface MembershipRow {
+  person_id: string
+  payer_id: string
+  kind: Member['kind']
+  plan_name: string
+  status: 'active' | 'paused' | 'pending' | 'cancelled' | 'expired'
+  start_date: string | null
+  end_date: string | null
+  paid_through_date: string | null
+  updated_at: string
+}
+
+interface WaiverRow {
+  person_id: string
+  signed_at: string
+  source: string
+}
+
+/** Pre-paid memberships aren't updated by Square, so expire them by date here. */
+export function effectiveStatus(m: Pick<MembershipRow, 'kind' | 'status' | 'end_date'>, today: string): MemberStatus {
+  if (m.status === 'active' && m.kind !== 'subscription' && m.end_date && m.end_date < today) return 'Expired'
+  switch (m.status) {
+    case 'active':
       return 'Active'
-    case 'PAUSED':
+    case 'paused':
       return 'Paused'
-    case 'PENDING':
+    case 'pending':
       return 'Pending'
+    case 'expired':
+      return 'Expired'
     default:
       return 'Cancelled'
   }
 }
 
-export function normalizeEmail(email?: string): string | undefined {
-  const e = email?.trim().toLowerCase()
-  return e && e.includes('@') ? e : undefined
+function ageOn(dateOfBirth: string, today: string) {
+  const [by, bm, bd] = dateOfBirth.split('-').map(Number)
+  const [ty, tm, td] = today.split('-').map(Number)
+  if (!by || !ty) return undefined
+  return ty - by - (tm < bm || (tm === bm && td < bd) ? 1 : 0)
 }
 
-/** Last 10 digits, so "+1 (226) 555-0100" and "2265550100" match. */
-export function normalizePhone(phone?: string): string | undefined {
-  const digits = phone?.replace(/\D/g, '') ?? ''
-  return digits.length >= 10 ? digits.slice(-10) : undefined
+function fullName(p: Pick<PersonRow, 'first_name' | 'last_name'>) {
+  return `${p.first_name} ${p.last_name}`.trim()
 }
 
-function compareSubscriptions(a: SquareSubscription, b: SquareSubscription) {
-  const rank = STATUS_RANK[toMembershipStatus(a.status)] - STATUS_RANK[toMembershipStatus(b.status)]
-  if (rank !== 0) return rank
-  return (b.startDate ?? '').localeCompare(a.startDate ?? '')
+export function torontoToday() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(new Date())
 }
 
-export function buildMemberList(square: SquareMembersData | undefined, formResponses: FormResponse[] | undefined): Member[] {
-  // Latest submission per person wins (the sheet is in submission order).
-  const byEmail = new Map<string, FormResponse>()
-  const byPhone = new Map<string, FormResponse>()
-  for (const r of formResponses ?? []) {
-    const e = normalizeEmail(r.email)
-    const p = normalizePhone(r.phone)
-    if (e) byEmail.set(e, r)
-    if (p) byPhone.set(p, r)
+export async function loadMembers(db: D1Database, today = torontoToday()): Promise<Member[]> {
+  const [people, memberships, waivers, trials] = await Promise.all([
+    db
+      .prepare(
+        `SELECT id, first_name, last_name, email, phone, date_of_birth, guardian_id, square_customer_id,
+                emergency_contact_name, emergency_contact_phone
+         FROM people`,
+      )
+      .all<PersonRow>(),
+    db
+      .prepare(
+        `SELECT person_id, payer_id, kind, plan_name, status, start_date, end_date, paid_through_date, updated_at
+         FROM memberships`,
+      )
+      .all<MembershipRow>(),
+    // Latest signature per person.
+    db
+      .prepare(
+        `SELECT person_id, signed_at, source FROM waivers w
+         WHERE signed_at = (SELECT max(signed_at) FROM waivers w2 WHERE w2.person_id = w.person_id)`,
+      )
+      .all<WaiverRow>(),
+    db
+      .prepare(`SELECT person_id, count(*) AS n FROM bookings WHERE is_trial = 1 AND status <> 'cancelled' GROUP BY person_id`)
+      .all<{ person_id: string; n: number }>(),
+  ])
+
+  const peopleById = new Map(people.results.map((p) => [p.id, p]))
+  const waiverByPerson = new Map(waivers.results.map((w) => [w.person_id, w]))
+  const trialsByPerson = new Map(trials.results.map((t) => [t.person_id, Number(t.n)]))
+  const membershipsByPerson = new Map<string, MembershipRow[]>()
+  for (const m of memberships.results) {
+    const list = membershipsByPerson.get(m.person_id) ?? []
+    list.push(m)
+    membershipsByPerson.set(m.person_id, list)
   }
 
-  const usedResponses = new Set<FormResponse>()
   const members: Member[] = []
+  for (const person of people.results) {
+    const own = membershipsByPerson.get(person.id) ?? []
+    const waiver = waiverByPerson.get(person.id)
+    // Parents who only pay (no membership or waiver of their own) aren't members.
+    if (own.length === 0 && !waiver) continue
 
-  const subsByCustomer = new Map<string, SquareSubscription[]>()
-  for (const sub of square?.subscriptions ?? []) {
-    const list = subsByCustomer.get(sub.customerId) ?? []
-    list.push(sub)
-    subsByCustomer.set(sub.customerId, list)
-  }
-
-  for (const [customerId, subs] of subsByCustomer) {
-    const customer: SquareCustomer | undefined = square?.customers.get(customerId)
-    const sorted = [...subs].sort(compareSubscriptions)
-    const primary = sorted[0]
-    const email = normalizeEmail(customer?.email)
-    const phone = normalizePhone(customer?.phone)
-    const form = (email && byEmail.get(email)) || (phone && byPhone.get(phone)) || undefined
-    if (form) usedResponses.add(form)
-
-    members.push({
-      key: `sq:${customerId}`,
-      name: customer?.name || form?.name || customer?.email || 'Unnamed customer',
-      email: customer?.email ?? form?.email,
-      phone: customer?.phone ?? form?.phone,
-      status: toMembershipStatus(primary.status),
-      plan: primary.planName,
-      startDate: primary.startDate,
-      paidThrough: primary.chargedThroughDate,
-      canceledDate: primary.canceledDate,
-      otherSubscriptions: sorted.slice(1).map((s) => ({ planName: s.planName, status: toMembershipStatus(s.status) })),
-      waiverSignedAt: form?.submittedAt,
-      emergencyContact: form?.emergencyContact,
-      emergencyPhone: form?.emergencyPhone,
-      squareCustomerId: customerId,
-    })
-  }
-
-  // Form submissions with no Square subscription (trial students, drop-ins, cash/pre-paid members).
-  const seen = new Set<string>()
-  for (const r of [...(formResponses ?? [])].reverse()) {
-    if (usedResponses.has(r)) continue
-    const id = normalizeEmail(r.email) ?? normalizePhone(r.phone) ?? r.name?.toLowerCase()
-    if (!id || seen.has(id)) continue
-    // Skip older duplicates of someone already matched to Square.
-    const email = normalizeEmail(r.email)
-    const phone = normalizePhone(r.phone)
-    const latestForEmail = email ? byEmail.get(email) : undefined
-    const latestForPhone = phone ? byPhone.get(phone) : undefined
-    if ((latestForEmail && usedResponses.has(latestForEmail)) || (latestForPhone && usedResponses.has(latestForPhone))) continue
-    seen.add(id)
+    const ranked = own
+      .map((m) => ({ row: m, status: effectiveStatus(m, today) }))
+      .sort(
+        (a, b) =>
+          STATUS_RANK[a.status] - STATUS_RANK[b.status] ||
+          (b.row.start_date ?? '').localeCompare(a.row.start_date ?? '') ||
+          b.row.updated_at.localeCompare(a.row.updated_at),
+      )
+    const primary = ranked[0]
+    const guardian = person.guardian_id ? peopleById.get(person.guardian_id) : undefined
+    const payer = primary && primary.row.payer_id !== person.id ? peopleById.get(primary.row.payer_id) : undefined
 
     members.push({
-      key: `form:${id}`,
-      name: r.name || r.email || 'Unnamed',
-      email: r.email,
-      phone: r.phone,
-      status: 'No subscription',
-      otherSubscriptions: [],
-      waiverSignedAt: r.submittedAt,
-      emergencyContact: r.emergencyContact,
-      emergencyPhone: r.emergencyPhone,
+      key: person.id,
+      name: fullName(person) || person.email || 'Unnamed',
+      email: person.email ?? guardian?.email ?? undefined,
+      phone: person.phone ?? guardian?.phone ?? undefined,
+      guardianName: guardian ? fullName(guardian) : undefined,
+      age: person.date_of_birth ? ageOn(person.date_of_birth, today) : undefined,
+      status: primary?.status ?? 'No membership',
+      plan: primary?.row.plan_name,
+      kind: primary?.row.kind,
+      startDate: primary?.row.start_date ?? undefined,
+      paidThrough: primary?.row.paid_through_date ?? undefined,
+      endDate: primary?.row.end_date ?? undefined,
+      payerName: payer ? fullName(payer) : undefined,
+      otherMemberships: ranked.slice(1).map((m) => ({ plan: m.row.plan_name, status: m.status })),
+      waiverSignedAt: waiver?.signed_at,
+      waiverSource: waiver?.source,
+      emergencyContact: person.emergency_contact_name ?? undefined,
+      emergencyPhone: person.emergency_contact_phone ?? undefined,
+      trialBookings: trialsByPerson.get(person.id) ?? 0,
+      squareCustomerId: person.square_customer_id ?? guardian?.square_customer_id ?? undefined,
     })
   }
 

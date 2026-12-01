@@ -1,0 +1,29 @@
+export const runtime = 'edge'
+
+import { NextRequest, NextResponse } from 'next/server'
+import { checkAdminAccess } from '@/lib/admin/access'
+import { fetchSquareMembers } from '@/lib/admin/square-members'
+import { syncSquareSubscriptions } from '@/lib/admin/square-sync'
+import { getDb } from '@/lib/db'
+
+/** Staff-only: copies Square subscriptions into the database. */
+export async function POST(request: NextRequest) {
+  const access = await checkAdminAccess()
+  if (!access.ok) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // Only accept the request from our own admin page.
+  const origin = request.headers.get('origin')
+  if (origin && origin !== request.nextUrl.origin) {
+    return NextResponse.json({ error: 'Bad origin' }, { status: 403 })
+  }
+
+  try {
+    const square = await fetchSquareMembers()
+    const result = await syncSquareSubscriptions(getDb(), square)
+    console.log(`Square sync by ${access.email}:`, result)
+    return NextResponse.json(result)
+  } catch (err) {
+    console.error('Square sync failed:', err)
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Sync failed' }, { status: 500 })
+  }
+}

@@ -1,22 +1,32 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import type { Member, MembershipStatus } from '@/lib/admin/members'
+import { MEMBER_STATUSES as STATUSES, type Member, type MemberStatus } from '@/lib/admin/members'
 
-const STATUSES: MembershipStatus[] = ['Active', 'Paused', 'Pending', 'Cancelled', 'No subscription']
-
-const STATUS_STYLES: Record<MembershipStatus, string> = {
+const STATUS_STYLES: Record<MemberStatus, string> = {
   Active: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
   Paused: 'bg-amber-400/15 text-amber-300 border-amber-400/30',
   Pending: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
+  Expired: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
   Cancelled: 'bg-zinc-700/40 text-gray-400 border-white/10',
-  'No subscription': 'bg-zinc-800 text-gray-300 border-white/10',
+  'No membership': 'bg-zinc-800 text-gray-300 border-white/10',
 }
 
-type StatusFilter = MembershipStatus | 'All'
+const KIND_LABELS: Record<NonNullable<Member['kind']>, string> = {
+  subscription: 'Subscription',
+  prepaid: 'Pre-paid',
+  drop_in: 'Drop-in',
+  comp: 'Comp',
+}
+
+type StatusFilter = MemberStatus | 'All'
 
 function formatDate(value?: string) {
   if (!value) return '—'
+  // Timestamps (waivers) are ISO UTC; show the Toronto date.
+  if (value.includes('T')) {
+    return new Date(value).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: 'short', day: 'numeric' })
+  }
   // Square dates are YYYY-MM-DD; show them without a timezone shift.
   const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   if (ymd) {
@@ -29,17 +39,22 @@ function formatDate(value?: string) {
 function toCsv(members: Member[]) {
   const header = [
     'Name',
+    'Age',
+    'Parent/guardian',
     'Email',
     'Phone',
     'Status',
     'Plan',
+    'Type',
+    'Paid by',
     'Started',
     'Paid through',
-    'Cancelled on',
-    'Other subscriptions',
+    'Ends / cancelled on',
+    'Other memberships',
     'Waiver signed',
     'Emergency contact',
     'Emergency phone',
+    'Trial bookings',
     'Square customer ID',
   ]
   const escape = (v: string | undefined) => {
@@ -51,17 +66,22 @@ function toCsv(members: Member[]) {
   const rows = members.map((m) =>
     [
       m.name,
+      m.age?.toString(),
+      m.guardianName,
       m.email,
       m.phone,
       m.status,
       m.plan,
+      m.kind ? KIND_LABELS[m.kind] : undefined,
+      m.payerName,
       m.startDate,
       m.paidThrough,
-      m.canceledDate,
-      m.otherSubscriptions.map((s) => `${s.planName} (${s.status})`).join('; '),
+      m.endDate,
+      m.otherMemberships.map((s) => `${s.plan} (${s.status})`).join('; '),
       m.waiverSignedAt,
       m.emergencyContact,
       m.emergencyPhone,
+      String(m.trialBookings),
       m.squareCustomerId,
     ]
       .map(escape)
@@ -76,7 +96,7 @@ export default function MembersTable({ members }: { members: Member[] }) {
   const [missingWaiverOnly, setMissingWaiverOnly] = useState(false)
 
   const counts = useMemo(() => {
-    const c = Object.fromEntries(STATUSES.map((s) => [s, 0])) as Record<MembershipStatus, number>
+    const c = Object.fromEntries(STATUSES.map((s) => [s, 0])) as Record<MemberStatus, number>
     for (const m of members) c[m.status]++
     return c
   }, [members])
@@ -92,6 +112,7 @@ export default function MembersTable({ members }: { members: Member[] }) {
       if (!q) return true
       return (
         m.name.toLowerCase().includes(q) ||
+        (m.guardianName ?? '').toLowerCase().includes(q) ||
         (m.email ?? '').toLowerCase().includes(q) ||
         (m.plan ?? '').toLowerCase().includes(q) ||
         (qDigits.length >= 3 && (m.phone ?? '').replace(/\D/g, '').includes(qDigits))
@@ -127,9 +148,9 @@ export default function MembersTable({ members }: { members: Member[] }) {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
         {[
           { label: 'Active members', value: counts.Active },
-          { label: 'Paused', value: counts.Paused },
           { label: 'Active, no waiver on file', value: missingWaiverCount },
-          { label: 'Waiver only (no subscription)', value: counts['No subscription'] },
+          { label: 'Expired pre-paid', value: counts.Expired },
+          { label: 'Waiver only (trials, no membership)', value: counts['No membership'] },
         ].map((s) => (
           <div key={s.label} className="bg-zinc-900 border border-white/10 rounded-xl px-4 py-3">
             <p className="text-2xl font-black">{s.value}</p>
@@ -199,7 +220,11 @@ export default function MembersTable({ members }: { members: Member[] }) {
             {filtered.map((m) => (
               <tr key={m.key} className="align-top hover:bg-white/[0.02]">
                 <td className="px-4 py-3 min-w-56">
-                  <p className="font-semibold text-white">{m.name}</p>
+                  <p className="font-semibold text-white">
+                    {m.name}
+                    {m.age !== undefined && <span className="ml-1.5 text-xs font-normal text-gray-500">age {m.age}</span>}
+                  </p>
+                  {m.guardianName && <p className="text-xs text-gray-500">Parent: {m.guardianName}</p>}
                   {m.email && (
                     <a href={`mailto:${m.email}`} className="block text-gray-400 hover:text-teal-300 break-all">
                       {m.email}
@@ -215,15 +240,26 @@ export default function MembersTable({ members }: { members: Member[] }) {
                   <span className={`inline-block whitespace-nowrap text-xs font-semibold px-2 py-0.5 rounded border ${STATUS_STYLES[m.status]}`}>
                     {m.status}
                   </span>
-                  {m.status === 'Cancelled' && m.canceledDate && (
-                    <p className="text-xs text-gray-500 mt-1 whitespace-nowrap">on {formatDate(m.canceledDate)}</p>
+                  {(m.status === 'Cancelled' || m.status === 'Expired') && m.endDate && (
+                    <p className="text-xs text-gray-500 mt-1 whitespace-nowrap">on {formatDate(m.endDate)}</p>
+                  )}
+                  {m.trialBookings > 0 && (
+                    <p className="text-xs text-gray-500 mt-1 whitespace-nowrap">
+                      {m.trialBookings} trial booking{m.trialBookings > 1 ? 's' : ''}
+                    </p>
                   )}
                 </td>
                 <td className="px-4 py-3 min-w-40">
                   <p className="text-gray-200">{m.plan ?? '—'}</p>
-                  {m.otherSubscriptions.map((s, i) => (
+                  {m.kind && (
+                    <p className="text-xs text-gray-500">
+                      {KIND_LABELS[m.kind]}
+                      {m.payerName ? ` · paid by ${m.payerName}` : ''}
+                    </p>
+                  )}
+                  {m.otherMemberships.map((s, i) => (
                     <p key={i} className="text-xs text-gray-500">
-                      + {s.planName} ({s.status})
+                      + {s.plan} ({s.status})
                     </p>
                   ))}
                 </td>
@@ -231,7 +267,9 @@ export default function MembersTable({ members }: { members: Member[] }) {
                 <td className="px-4 py-3 whitespace-nowrap text-gray-300">{formatDate(m.paidThrough)}</td>
                 <td className="px-4 py-3 whitespace-nowrap">
                   {m.waiverSignedAt ? (
-                    <span className="text-gray-300">{m.waiverSignedAt.split(' ')[0]}</span>
+                    <span className="text-gray-300" title={m.waiverSource === 'web' ? 'Signed on the website' : m.waiverSource}>
+                      {formatDate(m.waiverSignedAt)}
+                    </span>
                   ) : (
                     <span className="text-amber-300 font-semibold">Missing</span>
                   )}
