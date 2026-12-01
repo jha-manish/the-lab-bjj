@@ -95,6 +95,10 @@ Setup, once:
 
 The webhook must not sit behind Cloudflare Access — only `/admin` and `/api/admin` should.
 
+### Signing a waiver on its own
+
+`/waiver` lets anyone sign the waiver without booking or buying (people who join at the front desk, or who already train): for themselves, or as a parent for a child, with "Sign for another child" for siblings. Signatures go into the same `waivers` table as online sign-ups. The old Google Form is no longer linked from the site.
+
 ### Importing old Google Form waivers
 
 Waivers signed on the old Google Form (THE JIU-JITSU LAB WAIVER) are brought in from a CSV export:
