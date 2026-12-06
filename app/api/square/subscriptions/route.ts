@@ -11,6 +11,7 @@ import {
 } from '@/lib/square'
 import { getDb } from '@/lib/db'
 import { isYouthPlanName, recordSubscriptionMembership } from '@/lib/memberships'
+import { parseMemberPhoto, saveMemberPhoto } from '@/lib/photos'
 import { parseWaiverSubmission, recordWaiver, WaiverValidationError, type WaiverSubmission } from '@/lib/waivers'
 
 export async function POST(request: NextRequest) {
@@ -22,6 +23,7 @@ export async function POST(request: NextRequest) {
       customerEmail: string
       customerPhone: string
       waiver?: unknown
+      photo?: unknown
     }
 
     const { sourceId, planVariationId, customerName, customerEmail, customerPhone } = body
@@ -37,9 +39,13 @@ export async function POST(request: NextRequest) {
     const planName = plan.planName ?? plan.name
 
     // Every membership needs a signed waiver; youth plans are signed by the parent for the child.
+    // ...and a photo of whoever trains, so coaches can recognise them.
     let waiver: WaiverSubmission
+    let photo: Uint8Array
     try {
-      waiver = parseWaiverSubmission(body.waiver, { requireChild: isYouthPlanName(planName), bookerName: customerName })
+      const forChild = isYouthPlanName(planName)
+      waiver = parseWaiverSubmission(body.waiver, { requireChild: forChild, bookerName: customerName })
+      photo = parseMemberPhoto(body.photo, forChild)
     } catch (err) {
       if (err instanceof WaiverValidationError) return NextResponse.json({ error: err.message }, { status: 400 })
       throw err
@@ -48,7 +54,7 @@ export async function POST(request: NextRequest) {
     const customerId = await findOrCreateCustomer(customerEmail, customerName, customerPhone)
     if (!customerId) throw new Error('Could not create customer')
 
-    // Save the waiver before touching the card: if this fails, nothing is billed.
+    // Save the waiver and photo before touching the card: if this fails, nothing is billed.
     let recorded: Awaited<ReturnType<typeof recordWaiver>>
     try {
       recorded = await recordWaiver(getDb(), {
@@ -57,6 +63,7 @@ export async function POST(request: NextRequest) {
         ipAddress: request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim(),
         userAgent: request.headers.get('user-agent'),
       })
+      await saveMemberPhoto(getDb(), recorded.participantId, photo)
     } catch (err) {
       if (err instanceof WaiverValidationError) return NextResponse.json({ error: err.message }, { status: 409 })
       console.error('Waiver save failed:', err)

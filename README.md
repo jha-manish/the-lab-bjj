@@ -95,6 +95,16 @@ Setup, once:
 
 The webhook must not sit behind Cloudflare Access — only `/admin` and `/api/admin` should.
 
+### Member photos
+
+Membership sign-ups (monthly subscriptions and pre-paid plans, not free trials or `/waiver`) require a photo of whoever trains, so coaches can recognise members at check-in. It's taken with the phone camera or chosen from the library on the waiver step, resized in the browser to a JPEG of at most 640px (usually under 80 KB) and saved in the `member_photos` table (one per person, a new one replaces the old) before the card is charged. Staff see it on `/admin/members`; the image is served by `/api/admin/photos/<person id>`, which sits behind the same Cloudflare Access rule as the rest of `/api/admin`.
+
+Before deploying this, apply the migration to the production database:
+
+```bash
+npx wrangler d1 migrations apply thelab --remote
+```
+
 ### Signing a waiver on its own
 
 `/waiver` lets anyone sign the waiver without booking or buying (people who join at the front desk, or who already train): for themselves, or as a parent for a child, with "Sign for another child" for siblings. Signatures go into the same `waivers` table as online sign-ups. The old Google Form is no longer linked from the site.

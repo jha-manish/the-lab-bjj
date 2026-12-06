@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { SubscriptionPlanVariation } from '@/lib/square'
+import MemberPhotoField from '@/components/MemberPhotoField'
 import WaiverFields, { EMPTY_WAIVER_FORM, formatPhoneInput, isWaiverReady, toWaiverPayload, useCurrentWaiver } from '@/components/WaiverFields'
 import { trackSubscriptionStarted } from '@/lib/analytics'
 import { isYouthPlanName } from '@/lib/memberships'
@@ -57,12 +58,14 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
   const [error, setError] = useState('')
   const [confirmedSubscriptionId, setConfirmedSubscriptionId] = useState<string | null>(null)
   const [waiverForm, setWaiverForm] = useState(EMPTY_WAIVER_FORM)
+  const [memberPhoto, setMemberPhoto] = useState<string | null>(null)
   const { waiverText, loadError: waiverLoadError, load: loadWaiverText } = useCurrentWaiver()
 
   const planLabel = selectedPlan ? (selectedPlan.planName ?? selectedPlan.name) : ''
   const forChild = isYouthPlanName(planLabel)
   const detailsReady = form.name.trim() !== '' && /\S+@\S+\.\S+/.test(form.email) && form.phone.replace(/\D/g, '').length >= 10
-  const waiverReady = isWaiverReady(waiverForm, { forChild, signerName: form.name })
+  // The waiver step also takes a photo of whoever trains.
+  const waiverReady = isWaiverReady(waiverForm, { forChild, signerName: form.name }) && memberPhoto !== null
 
   const stepRef = useRef<HTMLDivElement>(null)
 
@@ -186,6 +189,7 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
           customerEmail: form.email,
           customerPhone: form.phone,
           waiver: toWaiverPayload(waiverForm, waiverText, forChild),
+          photo: memberPhoto,
         }),
       })
       const data = (await res.json()) as { subscription?: { id: string }; error?: string }
@@ -213,6 +217,7 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
     setSelectedPlan(null)
     setForm({ name: '', email: '', phone: '' })
     setWaiverForm(EMPTY_WAIVER_FORM)
+    setMemberPhoto(null)
     setConfirmedSubscriptionId(null)
   }
 
@@ -368,6 +373,16 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
               idPrefix="membership-waiver"
             />
 
+            <div className="mt-6 pt-6 border-t border-white/10">
+              <MemberPhotoField
+                value={memberPhoto}
+                onChange={setMemberPhoto}
+                forChild={forChild}
+                childName={waiverForm.childFirstName}
+                idPrefix="membership-photo"
+              />
+            </div>
+
             <button
               onClick={goToPayment}
               disabled={!waiverText || !waiverReady}
@@ -395,7 +410,7 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
 
             <div className="flex flex-col gap-4">
               <p className="inline-flex self-start items-center gap-2 text-xs text-teal-300 bg-teal-500/10 border border-teal-500/30 rounded-full px-3 py-1">
-                ✓ Waiver ready{forChild && waiverForm.childFirstName ? ` for ${waiverForm.childFirstName}` : ''}
+                ✓ Waiver and photo ready{forChild && waiverForm.childFirstName ? ` for ${waiverForm.childFirstName}` : ''}
               </p>
               <div>
                 <label className="block text-sm font-semibold text-gray-300 mb-1.5">Card</label>

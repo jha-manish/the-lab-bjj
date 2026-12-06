@@ -12,6 +12,7 @@ import {
 } from '@/lib/square'
 import { getDb } from '@/lib/db'
 import { isYouthPlanName, recordPrepaidMembership } from '@/lib/memberships'
+import { parseMemberPhoto, saveMemberPhoto } from '@/lib/photos'
 import { parseWaiverSubmission, recordWaiver, WaiverValidationError, type WaiverSubmission } from '@/lib/waivers'
 
 export async function POST(request: NextRequest) {
@@ -26,6 +27,7 @@ export async function POST(request: NextRequest) {
       itemVariationId?: string
       discountId?: string
       waiver?: unknown
+      photo?: unknown
     }
 
     const { sourceId, amountMoney, customerName, customerEmail, customerPhone, note, itemVariationId, discountId } = body
@@ -38,6 +40,7 @@ export async function POST(request: NextRequest) {
     let validatedNote = note ?? 'The Jiu-Jitsu Lab purchase'
     let checkout: Awaited<ReturnType<typeof validateMembershipCheckout>> | undefined
     let waiver: WaiverSubmission | undefined
+    let photo: Uint8Array | undefined
 
     if (itemVariationId || discountId) {
       if (!itemVariationId) {
@@ -60,12 +63,12 @@ export async function POST(request: NextRequest) {
       }
       validatedNote = `${checkout.discount ? 'Pre-paid' : 'Monthly'} membership: ${checkout.membershipName}`
 
-      // Every membership needs a signed waiver; kids' memberships are signed by the parent for the child.
+      // Every membership needs a signed waiver (kids' are signed by the parent for the child)
+      // and a photo of whoever trains, so coaches can recognise them.
       try {
-        waiver = parseWaiverSubmission(body.waiver, {
-          requireChild: isYouthPlanName(checkout.membershipName),
-          bookerName: customerName,
-        })
+        const forChild = isYouthPlanName(checkout.membershipName)
+        waiver = parseWaiverSubmission(body.waiver, { requireChild: forChild, bookerName: customerName })
+        photo = parseMemberPhoto(body.photo, forChild)
       } catch (err) {
         if (err instanceof WaiverValidationError) return NextResponse.json({ error: err.message }, { status: 400 })
         throw err
@@ -78,7 +81,7 @@ export async function POST(request: NextRequest) {
 
     const customerId = await findOrCreateCustomer(customerEmail, customerName, customerPhone)
 
-    // Save the waiver before charging the card: if this fails, nothing is charged.
+    // Save the waiver and photo before charging the card: if this fails, nothing is charged.
     let recorded: Awaited<ReturnType<typeof recordWaiver>> | undefined
     if (waiver) {
       try {
@@ -88,6 +91,7 @@ export async function POST(request: NextRequest) {
           ipAddress: request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim(),
           userAgent: request.headers.get('user-agent'),
         })
+        if (photo) await saveMemberPhoto(getDb(), recorded.participantId, photo)
       } catch (err) {
         if (err instanceof WaiverValidationError) return NextResponse.json({ error: err.message }, { status: 409 })
         console.error('Waiver save failed:', err)

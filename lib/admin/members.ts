@@ -31,6 +31,8 @@ export interface Member {
   emergencyPhone?: string
   trialBookings: number
   squareCustomerId?: string
+  /** When the member photo was taken; unset when there's no photo. */
+  photoTakenAt?: string
 }
 
 export const MEMBER_STATUSES: MemberStatus[] = ['Active', 'Paused', 'Pending', 'Expired', 'Cancelled', 'No membership']
@@ -108,7 +110,7 @@ export function torontoToday() {
 }
 
 export async function loadMembers(db: D1Database, today = torontoToday()): Promise<Member[]> {
-  const [people, memberships, waivers, trials] = await Promise.all([
+  const [people, memberships, waivers, trials, photos] = await Promise.all([
     db
       .prepare(
         `SELECT id, first_name, last_name, email, phone, date_of_birth, guardian_id, square_customer_id,
@@ -132,11 +134,13 @@ export async function loadMembers(db: D1Database, today = torontoToday()): Promi
     db
       .prepare(`SELECT person_id, count(*) AS n FROM bookings WHERE is_trial = 1 AND status <> 'cancelled' GROUP BY person_id`)
       .all<{ person_id: string; n: number }>(),
+    db.prepare('SELECT person_id, created_at FROM member_photos').all<{ person_id: string; created_at: string }>(),
   ])
 
   const peopleById = new Map(people.results.map((p) => [p.id, p]))
   const waiverByPerson = new Map(waivers.results.map((w) => [w.person_id, w]))
   const trialsByPerson = new Map(trials.results.map((t) => [t.person_id, Number(t.n)]))
+  const photoByPerson = new Map(photos.results.map((p) => [p.person_id, p.created_at]))
   const membershipsByPerson = new Map<string, MembershipRow[]>()
   for (const m of memberships.results) {
     const list = membershipsByPerson.get(m.person_id) ?? []
@@ -184,6 +188,7 @@ export async function loadMembers(db: D1Database, today = torontoToday()): Promi
       emergencyPhone: person.emergency_contact_phone ?? undefined,
       trialBookings: trialsByPerson.get(person.id) ?? 0,
       squareCustomerId: person.square_customer_id ?? guardian?.square_customer_id ?? undefined,
+      photoTakenAt: photoByPerson.get(person.id),
     })
   }
 

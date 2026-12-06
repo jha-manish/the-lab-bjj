@@ -56,6 +56,7 @@ function toCsv(members: Member[]) {
     'Emergency phone',
     'Trial bookings',
     'Square customer ID',
+    'Photo on file',
   ]
   const escape = (v: string | undefined) => {
     const s = v ?? ''
@@ -83,11 +84,33 @@ function toCsv(members: Member[]) {
       m.emergencyPhone,
       String(m.trialBookings),
       m.squareCustomerId,
+      m.photoTakenAt ? 'yes' : 'no',
     ]
       .map(escape)
       .join(','),
   )
   return [header.map(escape).join(','), ...rows].join('\r\n')
+}
+
+function MemberPhoto({ member }: { member: Member }) {
+  if (!member.photoTakenAt) {
+    return (
+      <div
+        className="w-12 h-12 shrink-0 rounded-lg border border-dashed border-white/15 flex items-center justify-center text-[10px] leading-tight text-center text-gray-600"
+        title="No photo on file"
+      >
+        No photo
+      </div>
+    )
+  }
+  // The timestamp in the URL busts the browser cache when a photo is replaced.
+  const src = `/api/admin/photos/${encodeURIComponent(member.key)}?v=${encodeURIComponent(member.photoTakenAt)}`
+  return (
+    <a href={src} target="_blank" rel="noreferrer" className="shrink-0" title="Open full photo">
+      {/* eslint-disable-next-line @next/next/no-img-element -- staff-only image behind Access; next/image's optimiser can't fetch it */}
+      <img src={src} alt={`Photo of ${member.name}`} loading="lazy" className="w-12 h-12 rounded-lg object-cover border border-white/10" />
+    </a>
+  )
 }
 
 export default function MembersTable({ members }: { members: Member[] }) {
@@ -219,22 +242,27 @@ export default function MembersTable({ members }: { members: Member[] }) {
             )}
             {filtered.map((m) => (
               <tr key={m.key} className="align-top hover:bg-white/[0.02]">
-                <td className="px-4 py-3 min-w-56">
-                  <p className="font-semibold text-white">
-                    {m.name}
-                    {m.age !== undefined && <span className="ml-1.5 text-xs font-normal text-gray-500">age {m.age}</span>}
-                  </p>
-                  {m.guardianName && <p className="text-xs text-gray-500">Parent: {m.guardianName}</p>}
-                  {m.email && (
-                    <a href={`mailto:${m.email}`} className="block text-gray-400 hover:text-teal-300 break-all">
-                      {m.email}
-                    </a>
-                  )}
-                  {m.phone && (
-                    <a href={`tel:${m.phone}`} className="block text-gray-400 hover:text-teal-300">
-                      {m.phone}
-                    </a>
-                  )}
+                <td className="px-4 py-3 min-w-64">
+                  <div className="flex gap-3">
+                    <MemberPhoto member={m} />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-white">
+                        {m.name}
+                        {m.age !== undefined && <span className="ml-1.5 text-xs font-normal text-gray-500">age {m.age}</span>}
+                      </p>
+                      {m.guardianName && <p className="text-xs text-gray-500">Parent: {m.guardianName}</p>}
+                      {m.email && (
+                        <a href={`mailto:${m.email}`} className="block text-gray-400 hover:text-teal-300 break-all">
+                          {m.email}
+                        </a>
+                      )}
+                      {m.phone && (
+                        <a href={`tel:${m.phone}`} className="block text-gray-400 hover:text-teal-300">
+                          {m.phone}
+                        </a>
+                      )}
+                    </div>
+                  </div>
                 </td>
                 <td className="px-4 py-3">
                   <span className={`inline-block whitespace-nowrap text-xs font-semibold px-2 py-0.5 rounded border ${STATUS_STYLES[m.status]}`}>

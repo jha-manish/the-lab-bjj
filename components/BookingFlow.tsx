@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { trackAppointmentBooked, trackPurchase } from '@/lib/analytics'
 import { isYouthPlanName } from '@/lib/memberships'
+import MemberPhotoField from '@/components/MemberPhotoField'
 import WaiverFields, { EMPTY_WAIVER_FORM, formatPhoneInput, isWaiverReady, toWaiverPayload, useCurrentWaiver } from '@/components/WaiverFields'
 
 declare global {
@@ -275,6 +276,7 @@ export default function BookingFlow({
   const [error, setError] = useState('')
   const [confirmData, setConfirmData] = useState<{ id: string; startAt?: string } | null>(null)
   const [waiverForm, setWaiverForm] = useState(EMPTY_WAIVER_FORM)
+  const [memberPhoto, setMemberPhoto] = useState<string | null>(null)
   const { waiverText, loadError: waiverLoadError, load: loadWaiverText } = useCurrentWaiver()
 
   const nameInputRef = useRef<HTMLInputElement>(null)
@@ -288,7 +290,8 @@ export default function BookingFlow({
   const membershipPurchase = category === 'memberships' && !bookable && !freeTrial
   // Memberships need a signed waiver before payment; kids' memberships are signed by the parent.
   const waiverForChild = membershipPurchase && isYouthPlanName(getCatalogDisplayName(selectedItem) ?? '')
-  const waiverReady = isWaiverReady(waiverForm, { forChild: waiverForChild, signerName: name })
+  // The waiver step also takes a photo of whoever trains.
+  const waiverReady = isWaiverReady(waiverForm, { forChild: waiverForChild, signerName: name }) && memberPhoto !== null
   const backButtonClass = 'flex items-center gap-1.5 text-sm font-semibold text-gray-400 hover:text-white bg-zinc-800 hover:bg-zinc-700 border border-white/10 px-3 py-1.5 rounded-lg transition-colors'
   const categoryBackButton = (
     <button onClick={() => { setStep('category'); setCategory(null); setItems([]) }} className={backButtonClass}>← Back</button>
@@ -470,6 +473,7 @@ export default function BookingFlow({
                   itemVariationId: selectedVariation?.id,
                   discountId: prepaidPurchase?.discountId,
                   waiver: waiverText ? toWaiverPayload(waiverForm, waiverText, waiverForChild) : undefined,
+                  photo: memberPhoto,
                 }
               : { amountMoney }),
             note: `${CATEGORY_META[category!].label}: ${selectedItem?.itemData?.name} - ${selectedVariation?.itemVariationData?.name}`,
@@ -965,6 +969,16 @@ export default function BookingFlow({
           idPrefix="prepaid-waiver"
         />
 
+        <div className="bg-zinc-900 border border-white/10 rounded-xl p-4">
+          <MemberPhotoField
+            value={memberPhoto}
+            onChange={setMemberPhoto}
+            forChild={waiverForChild}
+            childName={waiverForm.childFirstName}
+            idPrefix="prepaid-photo"
+          />
+        </div>
+
         <button
           disabled={!waiverText || !waiverReady}
           onClick={() => setStep('payment')}
@@ -1009,7 +1023,7 @@ export default function BookingFlow({
 
         {membershipPurchase && (
           <p className="self-start inline-flex items-center gap-2 text-xs text-teal-300 bg-teal-500/10 border border-teal-500/30 rounded-full px-3 py-1">
-            ✓ Waiver ready{waiverForChild && waiverForm.childFirstName ? ` for ${waiverForm.childFirstName}` : ''} · saved when you pay
+            ✓ Waiver and photo ready{waiverForChild && waiverForm.childFirstName ? ` for ${waiverForm.childFirstName}` : ''} · saved when you pay
           </p>
         )}
 
