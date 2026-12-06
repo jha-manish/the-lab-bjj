@@ -93,11 +93,11 @@ Setup, once:
    - `SQUARE_WEBHOOK_URL` = `https://labjiujitsu.com/api/square/webhook` (the same URL as step 2; the signature covers it)
 6. Redeploy, then use **Send test event** in Square: it should get a 200. (Test events use made-up ids, so nothing changes in the database.)
 
-The webhook must not sit behind Cloudflare Access — only `/admin` and `/api/admin` should.
+The webhook must stay reachable without a staff sign-in; it checks Square's signature instead.
 
 ### Member photos
 
-Membership sign-ups (monthly subscriptions and pre-paid plans, not free trials or `/waiver`) require a photo of whoever trains, so coaches can recognise members at check-in. It's taken with the phone camera or chosen from the library on the waiver step, resized in the browser to a JPEG of at most 640px (usually under 80 KB) and saved in the `member_photos` table (one per person, a new one replaces the old) before the card is charged. Staff see it on `/admin/members`; the image is served by `/api/admin/photos/<person id>`, which sits behind the same Cloudflare Access rule as the rest of `/api/admin`.
+Membership sign-ups (monthly subscriptions and pre-paid plans, not free trials or `/waiver`) require a photo of whoever trains, so coaches can recognise members at check-in. It's taken with the phone camera or chosen from the library on the waiver step, resized in the browser to a JPEG of at most 640px (usually under 80 KB) and saved in the `member_photos` table (one per person, a new one replaces the old) before the card is charged. Staff see it on `/admin/members`; the image is served by `/api/admin/photos/<person id>`, which needs a staff sign-in like the rest of `/api/admin`.
 
 Before deploying this, apply the migration to the production database:
 
@@ -118,19 +118,24 @@ Waivers signed on the old Google Form (THE JIU-JITSU LAB WAIVER) are brought in 
 
 Each response is saved as a signature against the Google Form waiver version, with its original timestamp (read as Toronto time). It's matched to an existing adult with the same email whose first name agrees (e.g. Matt/Matthew); otherwise a new person is created. Responses whose email is on file under a different name (often a parent filling it in for a child) are added as new people and listed after the import, so staff can check them. Contact details only fill blanks. Rows already imported are skipped, so uploading the same or a newer export again is safe. The CSV is read once and not stored.
 
-### Lock it down with Cloudflare Access (required)
+### Staff sign-in
 
-The page and the sync endpoint return 404 in production until this is set up.
+`/admin` pages and `/api/admin` routes need a staff sign-in at `/admin/login` (email and password). Signed-out visitors are sent to the sign-in page; the APIs answer 401.
 
-1. Cloudflare dashboard → **Zero Trust** → Access → Applications → **Add an application** → Self-hosted.
-2. Application domain: `labjiujitsu.com`, paths `admin` and `api/admin` (add the same for the `the-lab-bjj.pages.dev` domain).
-3. Policy: **Allow**, Include → Emails → `admin@labjiujitsu.com` (plus any other staff). Identity provider: Google or one-time PIN.
-4. Copy the application's **Application Audience (AUD) Tag**, and your team domain (`<team>.cloudflareaccess.com`).
-5. Pages project → Settings → Variables (Production), add:
-   - `CF_ACCESS_TEAM_DOMAIN` = `<team>.cloudflareaccess.com`
-   - `CF_ACCESS_AUD` = the AUD tag
-   - optional `ADMIN_EMAILS` = comma-separated extra allowlist checked by the site itself
+- Passwords are stored only as PBKDF2-SHA256 hashes in `staff_users`. The sign-in cookie (HttpOnly, 30 days) holds a random token; `staff_sessions` stores only its SHA-256.
+- 5 wrong passwords for one email (or 30 from one IP address) within 15 minutes lock that email (or address) out for 15 minutes.
+- There's no email service, so there are no reset links: the owner resets passwords with the command below.
 
-The site verifies Access's signed token on every request, so the page stays closed even if the Access app is removed.
+Manage staff from this folder (`--remote` is the live site; use `--local` for `npm run dev`). Passwords are typed at a hidden prompt and must be at least 10 characters:
 
-In local development (`npm run dev`) the Access check is skipped, and the list reads the local database copy under `.wrangler/state`.
+```bash
+node scripts/staff.mjs add someone@labjiujitsu.com "Full Name" --remote
+node scripts/staff.mjs password someone@labjiujitsu.com --remote   # reset; signs them out everywhere
+node scripts/staff.mjs disable someone@labjiujitsu.com --remote    # block sign-in; signs them out
+node scripts/staff.mjs enable someone@labjiujitsu.com --remote
+node scripts/staff.mjs list --remote
+```
+
+The production database needs migrations 0003 (photos) and 0004 (staff sign-in) before this code is deployed: `npx wrangler d1 migrations apply thelab --remote`.
+
+In local development the list reads the local database copy under `.wrangler/state`; add a local account with `--local` to sign in.

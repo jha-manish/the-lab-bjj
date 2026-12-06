@@ -10,7 +10,7 @@ const MAX_BYTES = 5 * 1024 * 1024
 /** Staff-only: imports a CSV export of the old Google Form waiver responses. */
 export async function POST(request: NextRequest) {
   const access = await checkAdminAccess()
-  if (!access.ok) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!access.ok) return NextResponse.json({ error: 'Please sign in again.' }, { status: 401 })
 
   const origin = request.headers.get('origin')
   if (origin && origin !== request.nextUrl.origin) {

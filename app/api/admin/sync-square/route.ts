@@ -9,7 +9,7 @@ import { getDb } from '@/lib/db'
 /** Staff-only: copies Square subscriptions into the database. */
 export async function POST(request: NextRequest) {
   const access = await checkAdminAccess()
-  if (!access.ok) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!access.ok) return NextResponse.json({ error: 'Please sign in again.' }, { status: 401 })
 
   // Only accept the request from our own admin page.
   const origin = request.headers.get('origin')

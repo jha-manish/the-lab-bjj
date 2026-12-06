@@ -8,7 +8,7 @@ import { loadMemberPhoto } from '@/lib/photos'
 /** Staff-only: a member's photo. */
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ personId: string }> }) {
   const access = await checkAdminAccess()
-  if (!access.ok) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!access.ok) return NextResponse.json({ error: 'Please sign in again.' }, { status: 401 })
 
   const { personId } = await params
   const photo = await loadMemberPhoto(getDb(), personId)

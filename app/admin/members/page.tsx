@@ -1,7 +1,8 @@
 import type { Metadata } from 'next'
-import { notFound } from 'next/navigation'
+import { redirect } from 'next/navigation'
 import MembersTable from '@/components/admin/MembersTable'
 import ImportWaiversButton from '@/components/admin/ImportWaiversButton'
+import SignOutButton from '@/components/admin/SignOutButton'
 import SyncSquareButton from '@/components/admin/SyncSquareButton'
 import { checkAdminAccess } from '@/lib/admin/access'
 import { hasImportedFormWaivers, loadMembers, type Member } from '@/lib/admin/members'
@@ -22,11 +23,7 @@ function formatTimestamp(iso: string) {
 
 export default async function AdminMembersPage() {
   const access = await checkAdminAccess()
-  if (!access.ok) {
-    // Don't reveal that an admin area exists.
-    console.warn('Admin access refused:', access.reason)
-    notFound()
-  }
+  if (!access.ok) redirect('/admin/login?next=/admin/members')
 
   let members: Member[] = []
   let lastSync: string | null = null
@@ -47,7 +44,9 @@ export default async function AdminMembersPage() {
           <div>
             <p className="text-teal-400 font-semibold tracking-widest text-xs uppercase mb-2">Staff only</p>
             <h1 className="text-4xl font-black">Members</h1>
-            <p className="text-xs text-gray-500 mt-2">Signed in as {access.email}</p>
+            <p className="text-xs text-gray-500 mt-2">
+              Signed in as {access.name} ({access.email}) · <SignOutButton />
+            </p>
           </div>
           <div className="flex flex-col sm:items-end gap-3">
             <div className="flex flex-col sm:items-end gap-1">
