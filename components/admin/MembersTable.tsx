@@ -300,6 +300,9 @@ export default function MembersTable({ members }: { members: Member[] }) {
                   {(m.status === 'Cancelled' || m.status === 'Expired') && m.endDate && (
                     <p className="text-xs text-gray-500 mt-1 whitespace-nowrap">on {formatDate(m.endDate)}</p>
                   )}
+                  {m.status === 'Active' && m.kind === 'prepaid' && (m.periodMonths ?? 2) > 1 && m.paidThrough && (
+                    <p className="text-xs text-gray-400 mt-1 whitespace-nowrap">Pre-paid until {formatDate(m.paidThrough)}</p>
+                  )}
                   {m.status === 'Paused' && m.resumesOn && (
                     <p className="text-xs text-gray-500 mt-1 whitespace-nowrap">until {formatDate(m.resumesOn)}</p>
                   )}

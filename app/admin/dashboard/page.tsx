@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import type { ReactNode } from 'react'
 import AdminHeader from '@/components/admin/AdminHeader'
 import { checkAdminAccess } from '@/lib/admin/access'
+import { getDb, type D1Database } from '@/lib/db'
 import { computeMembershipStats, loadMembershipSquareData, type Arrangement, type MembershipStats } from '@/lib/admin/membership-stats'
 
 export const runtime = 'edge'
@@ -62,7 +63,61 @@ function Empty({ cols, text }: { cols: number; text: string }) {
   )
 }
 
-function PeopleTable({ rows, today, kind }: { rows: Arrangement[]; today: string; kind: 'prepaid' | 'ending' | 'overdue' | 'ended' }) {
+function PrepaidTable({ rows, today, trainees }: { rows: Arrangement[]; today: string; trainees: Record<string, string> }) {
+  return (
+    <table className="w-full">
+      <thead>
+        <tr>
+          <th className={th}>Member</th>
+          <th className={th}>Plan</th>
+          <th className={thNum}>Length</th>
+          <th className={th}>Bought</th>
+          <th className={thNum}>Paid</th>
+          <th className={th}>Expires</th>
+          <th className={th}>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.length === 0 && <Empty cols={7} text="No pre-paid memberships." />}
+        {rows.map((a) => {
+          const left = daysUntil(a.coveredUntil, today)
+          const trainee = trainees[a.key]
+          const expired = a.status === 'ended'
+          return (
+            <tr key={a.key} className={expired ? 'opacity-60' : undefined}>
+              <td className={`${td} font-semibold text-white`}>
+                {trainee ?? a.name}
+                {a.people > 1 && <span className="ml-2 text-xs font-normal text-gray-400">×{a.people} people</span>}
+                {trainee && trainee !== a.name && <p className="text-xs font-normal text-gray-500">paid by {a.name}</p>}
+              </td>
+              <td className={td}>
+                {a.plan}
+                <p className="text-xs text-gray-500">{a.billing}</p>
+              </td>
+              <td className={tdNum}>{a.months} months</td>
+              <td className={td}>{day(a.lastPaidOn ?? a.startDate)}</td>
+              <td className={tdNum}>{a.lastPaidCents ? money(a.lastPaidCents) : '—'}</td>
+              <td className={`${td} font-semibold text-white`}>{day(a.coveredUntil)}</td>
+              <td className={td}>
+                {expired ? (
+                  <span className="text-gray-400">Expired</span>
+                ) : a.renews && a.nextInvoiceDate ? (
+                  <span className="text-gray-300">Renews by invoice {day(a.nextInvoiceDate)}</span>
+                ) : (
+                  <span className={left !== undefined && left <= 14 ? 'text-amber-300 font-semibold' : 'text-gray-300'}>
+                    {left === 0 ? 'Last day today' : `${left} days left`}
+                  </span>
+                )}
+              </td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
+
+function PeopleTable({ rows, today, kind }: { rows: Arrangement[]; today: string; kind: 'ending' | 'overdue' | 'ended' }) {
   return (
     <table className="w-full">
       <thead>
@@ -70,13 +125,6 @@ function PeopleTable({ rows, today, kind }: { rows: Arrangement[]; today: string
           <th className={th}>Name</th>
           <th className={th}>Plan</th>
           <th className={th}>Billed by</th>
-          {kind === 'prepaid' && (
-            <>
-              <th className={thNum}>Months</th>
-              <th className={th}>Paid on</th>
-              <th className={thNum}>Paid</th>
-            </>
-          )}
           {kind === 'overdue' ? (
             <>
               <th className={th}>Unpaid since</th>
@@ -90,7 +138,6 @@ function PeopleTable({ rows, today, kind }: { rows: Arrangement[]; today: string
               <th className={thNum}>Days left</th>
             </>
           )}
-          {kind === 'prepaid' && <th className={th}>Renews</th>}
         </tr>
       </thead>
       <tbody>
@@ -105,13 +152,6 @@ function PeopleTable({ rows, today, kind }: { rows: Arrangement[]; today: string
               </td>
               <td className={td}>{a.plan}</td>
               <td className={`${td} text-gray-400`}>{a.billing}</td>
-              {kind === 'prepaid' && (
-                <>
-                  <td className={tdNum}>{a.months}</td>
-                  <td className={td}>{day(a.startDate)}</td>
-                  <td className={tdNum}>{a.paidCents > 0 ? money(a.paidCents) : '—'}</td>
-                </>
-              )}
               {kind === 'overdue' ? (
                 <>
                   <td className={td}>{day(a.overdueSince)}</td>
@@ -125,7 +165,6 @@ function PeopleTable({ rows, today, kind }: { rows: Arrangement[]; today: string
                   <td className={`${tdNum} ${left !== undefined && left <= 14 ? 'text-amber-300 font-semibold' : ''}`}>{left ?? '—'}</td>
                 </>
               )}
-              {kind === 'prepaid' && <td className={`${td} text-gray-400`}>{a.renews && a.nextInvoiceDate ? `Invoice ${day(a.nextInvoiceDate)}` : 'No'}</td>}
             </tr>
           )
         })}
@@ -134,7 +173,7 @@ function PeopleTable({ rows, today, kind }: { rows: Arrangement[]; today: string
   )
 }
 
-function Dashboard({ stats }: { stats: MembershipStats }) {
+function Dashboard({ stats, trainees }: { stats: MembershipStats; trainees: Record<string, string> }) {
   const newSince = stats.months.reduce((n, m) => n + m.newPeople, 0)
   const endedSince = stats.months.reduce((n, m) => n + m.endedPeople, 0)
   return (
@@ -240,10 +279,10 @@ function Dashboard({ stats }: { stats: MembershipStats }) {
       </Section>
 
       <Section
-        title={`Pre-paid members (${stats.prepaid.length})`}
-        note="Paid for 3, 6 or 12 months up front, on a Square invoice or on the website. Website purchases don't record the length, so it's worked out from the price paid."
+        title={`Pre-paid members (${stats.prepaidPeople} active)`}
+        note="Paid for 3, 6 or 12 months up front, on a Square invoice or on the website, counted as active from the day they bought it until it runs out. Includes plans bought up to a year before September that are still running, then ones that expired since September 1. Older website purchases don't record the length, so it's worked out from the price paid."
       >
-        <PeopleTable rows={stats.prepaid} today={stats.today} kind="prepaid" />
+        <PrepaidTable rows={stats.prepaid} today={stats.today} trainees={trainees} />
       </Section>
 
       <Section title={`Ending soon, not renewing (${stats.endingSoon.length})`} note="Members whose paid time (monthly or pre-paid) runs out in the next 30 days with no invoice or subscription set to renew it.">
@@ -261,14 +300,41 @@ function Dashboard({ stats }: { stats: MembershipStats }) {
   )
 }
 
+/**
+ * Who actually trains on each pre-paid membership, from the database: a parent
+ * buying for a child is the Square customer, but the site records the child.
+ * Keyed like Arrangement.key.
+ */
+async function loadPrepaidTrainees(db: D1Database): Promise<Record<string, string>> {
+  const rows = await db
+    .prepare(
+      `SELECT m.square_payment_id, m.square_source_key, p.first_name, p.last_name
+       FROM memberships m JOIN people p ON p.id = m.person_id
+       WHERE m.kind = 'prepaid' AND m.person_id <> m.payer_id`,
+    )
+    .all<{ square_payment_id: string | null; square_source_key: string | null; first_name: string; last_name: string }>()
+  const out: Record<string, string> = {}
+  for (const r of rows.results) {
+    const name = `${r.first_name} ${r.last_name}`.trim()
+    if (r.square_payment_id) out[`payment:${r.square_payment_id}`] = name
+    if (r.square_source_key) out[r.square_source_key] = name
+  }
+  return out
+}
+
 export default async function AdminDashboardPage() {
   const access = await checkAdminAccess()
   if (!access.ok) redirect('/admin/login?next=/admin/dashboard')
 
   let stats: MembershipStats | undefined
+  let trainees: Record<string, string> = {}
   let loadError: string | undefined
   try {
     stats = computeMembershipStats(await loadMembershipSquareData())
+    trainees = await loadPrepaidTrainees(getDb()).catch((err) => {
+      console.error('Pre-paid trainee names failed to load', err)
+      return {}
+    })
   } catch (err) {
     console.error('Dashboard load failed', err)
     loadError = err instanceof Error ? err.message : 'Unknown error'
@@ -288,7 +354,7 @@ export default async function AdminDashboardPage() {
             Couldn&apos;t load membership numbers from Square: {loadError}
           </div>
         )}
-        {stats && <Dashboard stats={stats} />}
+        {stats && <Dashboard stats={stats} trainees={trainees} />}
       </div>
     </section>
   )

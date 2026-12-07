@@ -14,11 +14,21 @@
 // purchase) is active while today is covered, or while Square still has an
 // invoice scheduled for it.
 
-import { fetchCatalogDiscounts, fetchCatalogItems, isWebsiteMembershipItem, LOCATION_ID, parsePrepaidMembershipDiscountName, squareFetch } from '@/lib/square'
+import {
+  fetchCatalogDiscounts,
+  fetchCatalogItems,
+  getUtcRangeForEasternDate,
+  isWebsiteMembershipItem,
+  LOCATION_ID,
+  parsePrepaidMembershipDiscountName,
+  squareFetch,
+} from '@/lib/square'
 import { fetchCustomers, fetchSquareMembers, type SquareCustomer, type SquareMembersData } from '@/lib/admin/square-members'
 import { torontoDate } from '@/lib/memberships'
 
 export const STATS_SINCE = '2026-09-01'
+/** Pre-paid plans bought this long before STATS_SINCE can still be running, so they're looked up too. */
+const PREPAID_LOOKBACK_MONTHS = 12
 
 type Raw = Record<string, unknown>
 
@@ -104,6 +114,9 @@ export interface Arrangement {
   overdueCents: number
   overdueSince?: string
   paidCents: number
+  /** The latest payment: its period start and amount (for pre-paid, when the current plan was bought). */
+  lastPaidOn?: string
+  lastPaidCents?: number
   /** True if it started on or after STATS_SINCE (not an older member carried over). */
   isNew: boolean
   status: 'active' | 'paused' | 'overdue' | 'ended'
@@ -138,6 +151,7 @@ export interface MembershipStats {
   byCategory: { category: string; recurring: number; prepaid: number; total: number }[]
   byBilling: { billing: Billing; people: number }[]
   months: MonthRow[]
+  /** Pre-paid plans running now, then ones that expired since STATS_SINCE. */
   prepaid: Arrangement[]
   overdue: Arrangement[]
   ended: Arrangement[]
@@ -263,7 +277,10 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
 
   for (const inv of data.invoices) {
     if (inv.status === 'CANCELED' || inv.status === 'REFUNDED' || inv.status === 'DRAFT') continue
-    const lineSeats = seatsForLines(inv.lines)
+    // Bought before the window: only pre-paid time that reaches into it matters.
+    const lineSeats = seatsForLines(inv.lines).filter(
+      (s) => inv.dueDate >= STATS_SINCE || (s.prepaid && coverageEnd(inv.dueDate, s.months) >= STATS_SINCE),
+    )
     if (lineSeats.length === 0) continue
     const paid = inv.status === 'PAID'
     if (inv.paidCents > 0) addRevenue(inv.dueDate, inv.paidCents)
@@ -300,6 +317,8 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
     if (!m) continue
     const prepaid = m[1].toLowerCase() === 'pre-paid'
     const plan = m[2].trim()
+    const months = prepaid ? inferPrepaidMonths(p.amountCents, plan, data.websitePlans, data.prepaidOptions) : 1
+    if (p.date < STATS_SINCE && (!prepaid || coverageEnd(p.date, months) < STATS_SINCE)) continue
     addRevenue(p.date, net)
     seats.push({
       groupKey: `payment:${p.id}`,
@@ -308,7 +327,7 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
       name: nameOf(p.customerId),
       plan,
       people: 1,
-      months: prepaid ? inferPrepaidMonths(p.amountCents, plan, data.websitePlans, data.prepaidOptions) : 1,
+      months,
       prepaid,
       start: p.date,
       paid: true,
@@ -365,6 +384,8 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
       overdueCents: overdue.reduce((sum, s) => sum + s.amountCents, 0),
       overdueSince: overdue[0]?.start,
       paidCents: paidSeats.reduce((sum, s) => sum + s.amountCents, 0),
+      lastPaidOn: paidSeats.at(-1)?.start,
+      lastPaidCents: paidSeats.at(-1)?.amountCents,
       isNew: group[0].isNew,
       status,
       renews: upcoming.length > 0,
@@ -411,9 +432,15 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
   }
 
   // Someone who moved to another arrangement of the same plan type didn't leave.
-  const carriedOn = new Set(arrangements.filter((a) => a.status !== 'ended').map((a) => `${a.customerId ?? a.key}|${a.category}`))
+  // Also true when they ended later on another plan: they left once, at the end of the last one.
+  const lastEnd = new Map<string, string>()
   for (const a of arrangements) {
-    if (a.status === 'ended' && carriedOn.has(`${a.customerId ?? a.key}|${a.category}`)) a.switched = true
+    const k = `${a.customerId ?? a.key}|${a.category}`
+    const end = a.status === 'ended' ? (a.endedOn ?? '') : '9999-12-31'
+    if (end > (lastEnd.get(k) ?? '')) lastEnd.set(k, end)
+  }
+  for (const a of arrangements) {
+    if (a.status === 'ended' && (a.endedOn ?? '') < (lastEnd.get(`${a.customerId ?? a.key}|${a.category}`) ?? '')) a.switched = true
   }
 
   // A one-month website payment followed by a subscription (or a renewal bought
@@ -456,9 +483,14 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
     })
   }
 
-  const prepaid = arrangements
+  // Current pre-paid (soonest expiry first), then ones that expired since the window began (latest first).
+  const prepaidCurrent = arrangements
     .filter((a) => a.prepaid && a.status !== 'ended')
     .sort((a, b) => (a.coveredUntil ?? '').localeCompare(b.coveredUntil ?? ''))
+  const prepaidExpired = arrangements
+    .filter((a) => a.prepaid && a.status === 'ended' && !a.switched && (a.coveredUntil ?? '') >= STATS_SINCE)
+    .sort((a, b) => (b.coveredUntil ?? '').localeCompare(a.coveredUntil ?? ''))
+  const prepaid = [...prepaidCurrent, ...prepaidExpired]
   // Lapsed with an unpaid invoice, or still billing but with an earlier invoice left unpaid.
   const overdue = counted.filter((a) => a.overdueCents > 0).sort((a, b) => (a.overdueSince ?? '').localeCompare(b.overdueSince ?? ''))
   const ended = arrangements
@@ -524,39 +556,91 @@ function dueDateOf(inv: Raw): string {
   return (req?.due_date as string | undefined) ?? String(inv.scheduled_at ?? inv.created_at ?? '').slice(0, 10)
 }
 
+function linesOfOrder(order: Raw): InvoiceLine[] {
+  const discountNames = new Map(((order.discounts as Raw[] | undefined) ?? []).map((d) => [d.uid as string, String(d.name ?? '')]))
+  return ((order.line_items as Raw[] | undefined) ?? []).map((li) => ({
+    name: String(li.name ?? ''),
+    quantity: Number(li.quantity ?? 1) || 1,
+    discounts: ((li.applied_discounts as Raw[] | undefined) ?? []).map((d) => discountNames.get(d.discount_uid as string) ?? ''),
+  }))
+}
+
 async function loadOrderLines(orderIds: string[]): Promise<Map<string, InvoiceLine[]>> {
   const lines = new Map<string, InvoiceLine[]>()
   for (let i = 0; i < orderIds.length; i += 100) {
     const data = await post('/orders/batch-retrieve', { location_id: LOCATION_ID, order_ids: orderIds.slice(i, i + 100) }, 'orders')
-    for (const order of (data.orders as Raw[] | undefined) ?? []) {
-      const discountNames = new Map(((order.discounts as Raw[] | undefined) ?? []).map((d) => [d.uid as string, String(d.name ?? '')]))
-      lines.set(
-        order.id as string,
-        ((order.line_items as Raw[] | undefined) ?? []).map((li) => ({
-          name: String(li.name ?? ''),
-          quantity: Number(li.quantity ?? 1) || 1,
-          discounts: ((li.applied_discounts as Raw[] | undefined) ?? []).map((d) => discountNames.get(d.discount_uid as string) ?? ''),
-        })),
-      )
-    }
+    for (const order of (data.orders as Raw[] | undefined) ?? []) lines.set(order.id as string, linesOfOrder(order))
   }
   return lines
 }
 
-async function loadWebPayments(): Promise<StatsWebPayment[]> {
+/** Start of a Toronto calendar day, as a UTC timestamp for Square's time filters. */
+const torontoDayStart = (date: string) => getUtcRangeForEasternDate(date).startAt.toISOString()
+
+/**
+ * Paid orders with a pre-paid discount from before the window (invoices, the
+ * register), shaped like invoices so they're counted the same way.
+ */
+async function loadEarlierPrepaidOrders(from: string, to: string): Promise<StatsInvoice[]> {
+  const out: StatsInvoice[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < 20; page++) {
+    const data = await post(
+      '/orders/search',
+      {
+        location_ids: [LOCATION_ID],
+        limit: 500,
+        cursor,
+        query: {
+          filter: {
+            date_time_filter: { closed_at: { start_at: torontoDayStart(from), end_at: torontoDayStart(to) } },
+            state_filter: { states: ['COMPLETED'] },
+          },
+          sort: { sort_field: 'CLOSED_AT' },
+        },
+      },
+      'orders search',
+    )
+    for (const order of (data.orders as Raw[] | undefined) ?? []) {
+      if (!((order.discounts as Raw[] | undefined) ?? []).some((d) => parsePrepaidMembershipDiscountName(String(d.name ?? '')))) continue
+      const total = Number((order.total_money as Raw | undefined)?.amount ?? 0)
+      const returned = (order.return_amounts as Raw | undefined)?.total_money as Raw | undefined
+      const refunded = Number(returned?.amount ?? 0)
+      out.push({
+        id: order.id as string,
+        number: '',
+        status: refunded >= total && total > 0 ? 'REFUNDED' : 'PAID',
+        dueDate: torontoDate(new Date(order.closed_at as string)),
+        customerId: order.customer_id as string | undefined,
+        amountCents: total,
+        paidCents: total - refunded,
+        lines: linesOfOrder(order),
+      })
+    }
+    cursor = data.cursor as string | undefined
+    if (!cursor) break
+  }
+  return out
+}
+
+async function loadWebPayments(from: string, to?: string, onlyPrepaid = false): Promise<StatsWebPayment[]> {
   const out: StatsWebPayment[] = []
   let cursor: string | undefined
-  // Toronto midnight on STATS_SINCE (UTC-4 in September).
-  const begin = `${STATS_SINCE}T04:00:00Z`
   for (let page = 0; page < 50; page++) {
-    const q = new URLSearchParams({ begin_time: begin, location_id: LOCATION_ID, limit: '100', ...(cursor ? { cursor } : {}) })
+    const q = new URLSearchParams({
+      begin_time: torontoDayStart(from),
+      ...(to ? { end_time: torontoDayStart(to) } : {}),
+      location_id: LOCATION_ID,
+      limit: '100',
+      ...(cursor ? { cursor } : {}),
+    })
     const res = await squareFetch(`/payments?${q}`, { cache: 'no-store' })
     if (!res.ok) throw new Error(`Square payments ${res.status}: ${await res.text()}`)
     const data = (await res.json()) as Raw
     for (const p of (data.payments as Raw[] | undefined) ?? []) {
       if (p.status !== 'COMPLETED') continue
       const note = typeof p.note === 'string' ? p.note : ''
-      if (!/membership:/i.test(note)) continue
+      if (!(onlyPrepaid ? /^pre-paid membership:/i : /membership:/i).test(note)) continue
       out.push({
         id: p.id as string,
         date: torontoDate(new Date(p.created_at as string)),
@@ -592,12 +676,19 @@ async function loadWebsitePricing(): Promise<{ websitePlans: WebsitePlanPrice[];
 }
 
 export async function loadMembershipSquareData(): Promise<MembershipSquareData> {
-  const [rawInvoices, webPayments, subscriptions, pricing] = await Promise.all([
+  const today = torontoDate()
+  // A pre-paid plan bought up to a year ago can still be running today.
+  const lookbackFrom = addMonths(today, -PREPAID_LOOKBACK_MONTHS)
+  const lookback = lookbackFrom < STATS_SINCE
+  const [rawInvoices, windowPayments, earlierPayments, earlierOrders, subscriptions, pricing] = await Promise.all([
     loadInvoices(),
-    loadWebPayments(),
+    loadWebPayments(STATS_SINCE),
+    lookback ? loadWebPayments(lookbackFrom, STATS_SINCE, true) : Promise.resolve([]),
+    lookback ? loadEarlierPrepaidOrders(lookbackFrom, STATS_SINCE) : Promise.resolve([]),
     fetchSquareMembers(),
     loadWebsitePricing(),
   ])
+  const webPayments = [...earlierPayments, ...windowPayments]
   const orderLines = await loadOrderLines(Array.from(new Set(rawInvoices.map((i) => i.order_id as string).filter(Boolean))))
 
   const invoices: StatsInvoice[] = rawInvoices.map((inv) => {
@@ -617,6 +708,7 @@ export async function loadMembershipSquareData(): Promise<MembershipSquareData> 
       lines: orderLines.get(inv.order_id as string) ?? [],
     }
   })
+  invoices.push(...earlierOrders)
 
   // Contact details for everyone who pays (the member list sync needs email and phone, not just names).
   const customers = new Map(subscriptions.customers)
@@ -625,5 +717,5 @@ export async function loadMembershipSquareData(): Promise<MembershipSquareData> 
   )
   if (missing.length > 0) for (const [id, c] of await fetchCustomers(missing)) customers.set(id, c)
 
-  return { today: torontoDate(), invoices, webPayments, subscriptions, customers, ...pricing }
+  return { today, invoices, webPayments, subscriptions, customers, ...pricing }
 }
