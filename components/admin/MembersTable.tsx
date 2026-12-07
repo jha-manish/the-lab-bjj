@@ -6,6 +6,7 @@ import { MEMBER_STATUSES as STATUSES, type Member, type MemberStatus } from '@/l
 const STATUS_STYLES: Record<MemberStatus, string> = {
   Active: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
   Paused: 'bg-amber-400/15 text-amber-300 border-amber-400/30',
+  Overdue: 'bg-red-500/15 text-red-300 border-red-500/30',
   Pending: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
   Expired: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
   Cancelled: 'bg-zinc-700/40 text-gray-400 border-white/10',
@@ -18,6 +19,25 @@ const KIND_LABELS: Record<NonNullable<Member['kind']>, string> = {
   drop_in: 'Drop-in',
   comp: 'Comp',
 }
+
+/** How the membership is billed, e.g. "Recurring invoice · monthly" or "Pre-paid 6 months · website". */
+function billingLabel(m: Member) {
+  const months = m.periodMonths ?? 1
+  switch (m.billing) {
+    case 'square_subscription':
+      return 'Square subscription · monthly'
+    case 'recurring_invoice':
+      return months > 1 ? `Recurring invoice · pre-paid every ${months} months` : 'Recurring invoice · monthly'
+    case 'invoice':
+      return months > 1 ? `Pre-paid ${months} months · invoice` : 'One-time invoice · 1 month'
+    case 'website':
+      return months > 1 ? `Pre-paid ${months} months · website` : 'Website · 1 month'
+    default:
+      return m.kind ? KIND_LABELS[m.kind] : undefined
+  }
+}
+
+const money = (cents: number) => new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD' }).format(cents / 100)
 
 type StatusFilter = MemberStatus | 'All'
 
@@ -45,10 +65,14 @@ function toCsv(members: Member[]) {
     'Phone',
     'Status',
     'Plan',
-    'Type',
+    'Billing',
+    'People',
     'Paid by',
     'Started',
     'Paid through',
+    'Next bill',
+    'Overdue since',
+    'Overdue amount',
     'Ends / cancelled on',
     'Other memberships',
     'Waiver signed',
@@ -73,10 +97,14 @@ function toCsv(members: Member[]) {
       m.phone,
       m.status,
       m.plan,
-      m.kind ? KIND_LABELS[m.kind] : undefined,
+      billingLabel(m),
+      String(m.peopleCount),
       m.payerName,
       m.startDate,
       m.paidThrough,
+      m.nextBillingDate,
+      m.overdueSince,
+      m.overdueCents ? (m.overdueCents / 100).toFixed(2) : undefined,
       m.endDate,
       m.otherMemberships.map((s) => `${s.plan} (${s.status})`).join('; '),
       m.waiverSignedAt,
@@ -172,7 +200,7 @@ export default function MembersTable({ members }: { members: Member[] }) {
         {[
           { label: 'Active members', value: counts.Active },
           { label: 'Active, no waiver on file', value: missingWaiverCount },
-          { label: 'Expired pre-paid', value: counts.Expired },
+          { label: 'Payment overdue', value: counts.Overdue },
           { label: 'Waiver only (trials, no membership)', value: counts['No membership'] },
         ].map((s) => (
           <div key={s.label} className="bg-zinc-900 border border-white/10 rounded-xl px-4 py-3">
@@ -228,6 +256,7 @@ export default function MembersTable({ members }: { members: Member[] }) {
               <th className="px-4 py-3 font-semibold">Plan</th>
               <th className="px-4 py-3 font-semibold whitespace-nowrap">Started</th>
               <th className="px-4 py-3 font-semibold whitespace-nowrap">Paid through</th>
+              <th className="px-4 py-3 font-semibold whitespace-nowrap">Next bill</th>
               <th className="px-4 py-3 font-semibold">Waiver</th>
               <th className="px-4 py-3 font-semibold whitespace-nowrap">Emergency contact</th>
             </tr>
@@ -235,7 +264,7 @@ export default function MembersTable({ members }: { members: Member[] }) {
           <tbody className="divide-y divide-white/5">
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-4 py-10 text-center text-gray-500">
+                <td colSpan={8} className="px-4 py-10 text-center text-gray-500">
                   No members match.
                 </td>
               </tr>
@@ -271,6 +300,15 @@ export default function MembersTable({ members }: { members: Member[] }) {
                   {(m.status === 'Cancelled' || m.status === 'Expired') && m.endDate && (
                     <p className="text-xs text-gray-500 mt-1 whitespace-nowrap">on {formatDate(m.endDate)}</p>
                   )}
+                  {m.status === 'Paused' && m.resumesOn && (
+                    <p className="text-xs text-gray-500 mt-1 whitespace-nowrap">until {formatDate(m.resumesOn)}</p>
+                  )}
+                  {m.overdueSince && (
+                    <p className="text-xs text-red-300/80 mt-1 whitespace-nowrap">
+                      {m.status === 'Overdue' ? '' : 'Unpaid: '}
+                      {m.overdueCents ? `${money(m.overdueCents)} ` : ''}since {formatDate(m.overdueSince)}
+                    </p>
+                  )}
                   {m.trialBookings > 0 && (
                     <p className="text-xs text-gray-500 mt-1 whitespace-nowrap">
                       {m.trialBookings} trial booking{m.trialBookings > 1 ? 's' : ''}
@@ -278,10 +316,13 @@ export default function MembersTable({ members }: { members: Member[] }) {
                   )}
                 </td>
                 <td className="px-4 py-3 min-w-40">
-                  <p className="text-gray-200">{m.plan ?? '—'}</p>
-                  {m.kind && (
+                  <p className="text-gray-200">
+                    {m.plan ?? '—'}
+                    {m.peopleCount > 1 && <span className="text-xs text-gray-400"> ×{m.peopleCount} people</span>}
+                  </p>
+                  {billingLabel(m) && (
                     <p className="text-xs text-gray-500">
-                      {KIND_LABELS[m.kind]}
+                      {billingLabel(m)}
                       {m.payerName ? ` · paid by ${m.payerName}` : ''}
                     </p>
                   )}
@@ -293,6 +334,20 @@ export default function MembersTable({ members }: { members: Member[] }) {
                 </td>
                 <td className="px-4 py-3 whitespace-nowrap text-gray-300">{formatDate(m.startDate)}</td>
                 <td className="px-4 py-3 whitespace-nowrap text-gray-300">{formatDate(m.paidThrough)}</td>
+                <td className="px-4 py-3 whitespace-nowrap">
+                  {m.nextBillingDate ? (
+                    <span className="text-gray-300">{formatDate(m.nextBillingDate)}</span>
+                  ) : m.status === 'Active' && m.billing ? (
+                    <span className="text-amber-300 text-xs font-semibold">Not renewing</span>
+                  ) : (
+                    <span className="text-gray-500">—</span>
+                  )}
+                  {m.pausedFrom && m.status !== 'Paused' && (
+                    <p className="text-xs text-gray-500 mt-1">
+                      Paused {formatDate(m.pausedFrom)}–{formatDate(m.resumesOn)}
+                    </p>
+                  )}
+                </td>
                 <td className="px-4 py-3 whitespace-nowrap">
                   {m.waiverSignedAt ? (
                     <span className="text-gray-300" title={m.waiverSource === 'web' ? 'Signed on the website' : m.waiverSource}>

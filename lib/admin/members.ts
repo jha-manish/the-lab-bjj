@@ -4,7 +4,9 @@
 
 import type { D1Database } from '@/lib/db'
 
-export type MemberStatus = 'Active' | 'Paused' | 'Pending' | 'Expired' | 'Cancelled' | 'No membership'
+export type MemberStatus = 'Active' | 'Paused' | 'Overdue' | 'Pending' | 'Expired' | 'Cancelled' | 'No membership'
+
+export type Billing = 'square_subscription' | 'recurring_invoice' | 'invoice' | 'website'
 
 export interface Member {
   key: string
@@ -22,6 +24,18 @@ export interface Member {
   paidThrough?: string
   /** Cancellation date (subscriptions) or end date (pre-paid). */
   endDate?: string
+  /** How Square bills it. Unset for rows not synced since billing was tracked. */
+  billing?: Billing
+  /** Months each payment covers: 1 = monthly, 3/6/12 = pre-paid. */
+  periodMonths?: number
+  /** When Square will next bill; unset when nothing is scheduled. */
+  nextBillingDate?: string
+  pausedFrom?: string
+  resumesOn?: string
+  overdueSince?: string
+  overdueCents?: number
+  /** People on this membership (e.g. one invoice for two kids). */
+  peopleCount: number
   /** Set when someone else pays (e.g. a parent). */
   payerName?: string
   otherMemberships: { plan: string; status: MemberStatus }[]
@@ -35,15 +49,16 @@ export interface Member {
   photoTakenAt?: string
 }
 
-export const MEMBER_STATUSES: MemberStatus[] = ['Active', 'Paused', 'Pending', 'Expired', 'Cancelled', 'No membership']
+export const MEMBER_STATUSES: MemberStatus[] = ['Active', 'Paused', 'Overdue', 'Pending', 'Expired', 'Cancelled', 'No membership']
 
 const STATUS_RANK: Record<MemberStatus, number> = {
   Active: 0,
   Paused: 1,
-  Pending: 2,
-  Expired: 3,
-  Cancelled: 4,
-  'No membership': 5,
+  Overdue: 2,
+  Pending: 3,
+  Expired: 4,
+  Cancelled: 5,
+  'No membership': 6,
 }
 
 interface PersonRow {
@@ -68,6 +83,14 @@ interface MembershipRow {
   start_date: string | null
   end_date: string | null
   paid_through_date: string | null
+  billing: Billing | null
+  period_months: number | null
+  next_billing_date: string | null
+  paused_from: string | null
+  resumes_on: string | null
+  overdue_since: string | null
+  overdue_cents: number | null
+  people_count: number | null
   updated_at: string
 }
 
@@ -78,8 +101,10 @@ interface WaiverRow {
 }
 
 /** Pre-paid memberships aren't updated by Square, so expire them by date here. */
-export function effectiveStatus(m: Pick<MembershipRow, 'kind' | 'status' | 'end_date'>, today: string): MemberStatus {
+export function effectiveStatus(m: Pick<MembershipRow, 'kind' | 'status' | 'end_date' | 'overdue_since'>, today: string): MemberStatus {
   if (m.status === 'active' && m.kind !== 'subscription' && m.end_date && m.end_date < today) return 'Expired'
+  // Invoice memberships with an unpaid invoice past its due date (and nothing paid after it).
+  if (m.status === 'pending' && m.overdue_since) return 'Overdue'
   switch (m.status) {
     case 'active':
       return 'Active'
@@ -120,7 +145,8 @@ export async function loadMembers(db: D1Database, today = torontoToday()): Promi
       .all<PersonRow>(),
     db
       .prepare(
-        `SELECT person_id, payer_id, kind, plan_name, status, start_date, end_date, paid_through_date, updated_at
+        `SELECT person_id, payer_id, kind, plan_name, status, start_date, end_date, paid_through_date, billing, period_months,
+                next_billing_date, paused_from, resumes_on, overdue_since, overdue_cents, people_count, updated_at
          FROM memberships`,
       )
       .all<MembershipRow>(),
@@ -180,6 +206,14 @@ export async function loadMembers(db: D1Database, today = torontoToday()): Promi
       startDate: primary?.row.start_date ?? undefined,
       paidThrough: primary?.row.paid_through_date ?? undefined,
       endDate: primary?.row.end_date ?? undefined,
+      billing: primary?.row.billing ?? undefined,
+      periodMonths: primary?.row.period_months ?? undefined,
+      nextBillingDate: primary?.row.next_billing_date ?? undefined,
+      pausedFrom: primary?.row.paused_from ?? undefined,
+      resumesOn: primary?.row.resumes_on ?? undefined,
+      overdueSince: primary?.row.overdue_since ?? undefined,
+      overdueCents: primary?.row.overdue_cents ?? undefined,
+      peopleCount: primary?.row.people_count ?? 1,
       payerName: payer ? fullName(payer) : undefined,
       otherMemberships: ranked.slice(1).map((m) => ({ plan: m.row.plan_name, status: m.status })),
       waiverSignedAt: waiver?.signed_at,

@@ -44,7 +44,7 @@ export default async function AdminMembersPage() {
           <div className="flex flex-col sm:items-end gap-1">
             <SyncSquareButton />
             <p className="text-xs text-gray-500">
-              {lastSync ? `Square subscriptions last checked ${formatTimestamp(lastSync)}` : 'Square subscriptions not synced yet'}
+              {lastSync ? `Square memberships last synced ${formatTimestamp(lastSync)}` : 'Square memberships not synced yet'}
             </p>
           </div>
           <ImportWaiversButton />
@@ -57,7 +57,7 @@ export default async function AdminMembersPage() {
         )}
         {!loadError && !lastSync && (
           <div className="mb-4 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
-            Square subscribers aren&apos;t in the database yet. Press <strong>Sync from Square</strong> to add them.
+            Memberships billed in Square (subscriptions, invoices and website pre-paid) aren&apos;t in the member list yet. Press <strong>Sync from Square</strong> to add them.
           </div>
         )}
         {!loadError && !formWaiversImported && (

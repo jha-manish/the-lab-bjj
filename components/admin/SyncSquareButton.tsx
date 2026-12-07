@@ -17,6 +17,8 @@ export default function SyncSquareButton() {
       const data = (await res.json()) as {
         error?: string
         subscriptions?: number
+        invoiceMemberships?: number
+        websiteMemberships?: number
         membershipsAdded?: number
         membershipsUpdated?: number
         peopleAdded?: number
@@ -24,7 +26,7 @@ export default function SyncSquareButton() {
       if (!res.ok) throw new Error(data.error ?? 'Sync failed')
       setMessage({
         ok: true,
-        text: `Checked ${data.subscriptions} subscriptions: ${data.membershipsAdded} added, ${data.membershipsUpdated} updated, ${data.peopleAdded} new people.`,
+        text: `Checked ${data.subscriptions} subscriptions, ${data.invoiceMemberships} invoice memberships and ${data.websiteMemberships} website purchases: ${data.membershipsAdded} added, ${data.membershipsUpdated} updated, ${data.peopleAdded} new people.`,
       })
       startRefresh(() => router.refresh())
     } catch (err) {

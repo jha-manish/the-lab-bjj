@@ -2,11 +2,11 @@ export const runtime = 'edge'
 
 import { NextRequest, NextResponse } from 'next/server'
 import { checkAdminAccess } from '@/lib/admin/access'
-import { fetchSquareMembers } from '@/lib/admin/square-members'
-import { syncSquareSubscriptions } from '@/lib/admin/square-sync'
+import { computeMembershipStats, loadMembershipSquareData } from '@/lib/admin/membership-stats'
+import { syncSquareBilledMemberships, syncSquareSubscriptions } from '@/lib/admin/square-sync'
 import { getDb } from '@/lib/db'
 
-/** Staff-only: copies Square subscriptions into the database. */
+/** Staff-only: copies every membership billed in Square (subscriptions, invoices, website payments) into the database. */
 export async function POST(request: NextRequest) {
   const access = await checkAdminAccess()
   if (!access.ok) return NextResponse.json({ error: 'Please sign in again.' }, { status: 401 })
@@ -18,8 +18,20 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const square = await fetchSquareMembers()
-    const result = await syncSquareSubscriptions(getDb(), square)
+    const db = getDb()
+    const data = await loadMembershipSquareData()
+    const subs = await syncSquareSubscriptions(db, data.subscriptions, data.today)
+    const billed = await syncSquareBilledMemberships(db, computeMembershipStats(data).arrangements, data.customers)
+    const result = {
+      subscriptions: subs.subscriptions,
+      invoiceMemberships: billed.invoiceMemberships,
+      websiteMemberships: billed.websiteMemberships,
+      membershipsAdded: subs.membershipsAdded + billed.membershipsAdded,
+      membershipsUpdated: subs.membershipsUpdated + billed.membershipsUpdated,
+      peopleAdded: subs.peopleAdded + billed.peopleAdded,
+      peopleLinked: subs.peopleLinked + billed.peopleLinked,
+      skipped: billed.skipped,
+    }
     console.log(`Square sync by ${access.email}:`, result)
     return NextResponse.json(result)
   } catch (err) {

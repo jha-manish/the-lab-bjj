@@ -11,8 +11,12 @@ export interface SquareSubscription {
   planName: string
   status: SubscriptionStatus
   startDate?: string
+  /** Square's charged-through date: billed up to (not including) this day, so it's also the next billing date. */
   chargedThroughDate?: string
   canceledDate?: string
+  /** A scheduled or current pause: no billing from pausedFrom until resumesOn. */
+  pausedFrom?: string
+  resumesOn?: string
 }
 
 export interface SquareCustomer {
@@ -43,7 +47,7 @@ async function searchAllSubscriptions(): Promise<Raw[]> {
   for (let page = 0; page < 50; page++) {
     const data = await postJson(
       '/subscriptions/search',
-      { limit: 200, cursor, query: { filter: { location_ids: [LOCATION_ID] } } },
+      { limit: 200, cursor, include: ['actions'], query: { filter: { location_ids: [LOCATION_ID] } } },
       'subscriptions search',
     )
     all.push(...((data.subscriptions as Raw[] | undefined) ?? []))
@@ -110,7 +114,7 @@ export async function fetchSquareMembers(): Promise<SquareMembersData> {
 export async function fetchSquareSubscriptionsById(ids: string[]): Promise<SquareMembersData> {
   const raw: Raw[] = []
   for (const id of Array.from(new Set(ids))) {
-    const res = await squareFetch(`/subscriptions/${encodeURIComponent(id)}`, { cache: 'no-store' })
+    const res = await squareFetch(`/subscriptions/${encodeURIComponent(id)}?include=actions`, { cache: 'no-store' })
     // 400 is what Square returns for an id it doesn't recognise (e.g. its dashboard's test events).
     if (res.status === 404 || res.status === 400) {
       console.warn(`Square subscription ${id} not found (${res.status}); skipping`)
@@ -129,15 +133,22 @@ async function withPlansAndCustomers(raw: Raw[]): Promise<SquareMembersData> {
   const customerIds = Array.from(new Set(raw.map((s) => s.customer_id as string).filter(Boolean)))
   const [planNames, customers] = await Promise.all([fetchPlanNames(variationIds), fetchCustomers(customerIds)])
 
-  const subscriptions: SquareSubscription[] = raw.map((s) => ({
-    id: s.id as string,
-    customerId: s.customer_id as string,
-    planName: planNames.get(s.plan_variation_id as string) ?? 'Unknown plan',
-    status: (s.status as string) ?? 'UNKNOWN',
-    startDate: s.start_date as string | undefined,
-    chargedThroughDate: s.charged_through_date as string | undefined,
-    canceledDate: s.canceled_date as string | undefined,
-  }))
+  const subscriptions: SquareSubscription[] = raw.map((s) => {
+    const actions = (s.actions as Raw[] | undefined) ?? []
+    const pause = actions.find((a) => a.type === 'PAUSE')
+    const resume = actions.find((a) => a.type === 'RESUME')
+    return {
+      id: s.id as string,
+      customerId: s.customer_id as string,
+      planName: planNames.get(s.plan_variation_id as string) ?? 'Unknown plan',
+      status: (s.status as string) ?? 'UNKNOWN',
+      startDate: s.start_date as string | undefined,
+      chargedThroughDate: s.charged_through_date as string | undefined,
+      canceledDate: s.canceled_date as string | undefined,
+      pausedFrom: (pause?.effective_date as string | undefined) ?? (s.status === 'PAUSED' ? (s.paused_date as string | undefined) : undefined),
+      resumesOn: resume?.effective_date as string | undefined,
+    }
+  })
 
   return { subscriptions, customers }
 }

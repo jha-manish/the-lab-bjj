@@ -250,7 +250,7 @@ function Dashboard({ stats }: { stats: MembershipStats }) {
         <PeopleTable rows={stats.endingSoon} today={stats.today} kind="ending" />
       </Section>
 
-      <Section title={`Payment overdue (${stats.overdue.length})`} note="Square invoices past their due date and still unpaid, with nothing paid after them.">
+      <Section title={`Payment overdue (${stats.overdue.length})`} note="Square invoices past their due date and still unpaid. Some of these people are still being billed each month, so they also count as active.">
         <PeopleTable rows={stats.overdue} today={stats.today} kind="overdue" />
       </Section>
 

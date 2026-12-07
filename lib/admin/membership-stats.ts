@@ -87,8 +87,17 @@ export interface Arrangement {
   billing: Billing
   prepaid: boolean
   months: number
-  /** First day this arrangement covered (within the window). */
+  /**
+   * When it started. For a recurring invoice series that began before the window,
+   * worked out from the invoice number (…-R-0009 is the 9th bill), so it's approximate.
+   */
   startDate: string
+  startEstimated?: boolean
+  squareSubscriptionId?: string
+  squarePaymentId?: string
+  /** Subscriptions with a scheduled or current pause. */
+  pausedFrom?: string
+  resumesOn?: string
   /** Last day covered by what's been paid. */
   coveredUntil?: string
   nextInvoiceDate?: string
@@ -231,6 +240,9 @@ interface Seat {
   unpaidDue: boolean
   amountCents: number
   isNew: boolean
+  /** Position in a recurring invoice series (1 = first bill). */
+  seriesIndex?: number
+  paymentId?: string
 }
 
 // ── The numbers ──
@@ -276,6 +288,7 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
         unpaidDue: inv.status === 'UNPAID' || inv.status === 'PARTIALLY_PAID',
         amountCents: paid ? inv.paidCents / lineSeats.length : inv.amountCents / lineSeats.length,
         isNew: series ? series.index === 1 && inv.dueDate >= STATS_SINCE : inv.dueDate >= STATS_SINCE,
+        seriesIndex: series?.index,
       })
     }
   }
@@ -303,6 +316,7 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
       unpaidDue: false,
       amountCents: net,
       isNew: true,
+      paymentId: p.id,
     })
   }
 
@@ -322,9 +336,15 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
     const upcoming = group.filter((s) => s.scheduled || (s.unpaidDue && s.start >= today)).map((s) => s.start).sort()
     const overdue = group.filter((s) => s.unpaidDue && s.start < today)
     const covered = coveredUntil !== undefined && coveredUntil >= today
+    const first = group[0]
+    const startDate =
+      first.seriesIndex && first.seriesIndex > 1 ? addMonths(first.start, -(first.seriesIndex - 1) * first.months) : first.start
     let status: Arrangement['status']
-    if (covered || upcoming.length > 0) status = 'active'
+    // Paid-up today → active. Otherwise an unpaid past-due invoice means overdue, even if Square
+    // keeps scheduling new ones; a series with only future invoices (e.g. renewing tomorrow) is active.
+    if (covered) status = 'active'
     else if (overdue.length > 0) status = 'overdue'
+    else if (upcoming.length > 0) status = 'active'
     else status = 'ended'
 
     arrangements.push({
@@ -337,7 +357,9 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
       billing: latest.billing,
       prepaid: latest.prepaid,
       months: latest.months,
-      startDate: group[0].start,
+      startDate,
+      startEstimated: startDate !== first.start || undefined,
+      squarePaymentId: first.paymentId,
       coveredUntil,
       nextInvoiceDate: upcoming[0],
       overdueCents: overdue.reduce((sum, s) => sum + s.amountCents, 0),
@@ -353,8 +375,16 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
   for (const sub of data.subscriptions.subscriptions) {
     if ((sub.status === 'PENDING' && !sub.startDate) || /\btest\b/i.test(sub.planName)) continue
     const plan = sub.planName
+    const pausedNow = !!sub.pausedFrom && sub.pausedFrom <= today && (!sub.resumesOn || sub.resumesOn > today)
     const status: Arrangement['status'] =
-      sub.status === 'ACTIVE' ? 'active' : sub.status === 'PAUSED' ? 'paused' : sub.status === 'PENDING' ? 'active' : 'ended'
+      sub.status === 'PAUSED' || (sub.status === 'ACTIVE' && pausedNow)
+        ? 'paused'
+        : sub.status === 'ACTIVE' || sub.status === 'PENDING'
+          ? 'active'
+          : 'ended'
+    // Square's charged-through date is the next bill, unless a pause starts by then (billing restarts on resume).
+    let nextBill = status === 'ended' || sub.canceledDate ? undefined : sub.chargedThroughDate
+    if (nextBill && sub.pausedFrom && sub.pausedFrom <= nextBill) nextBill = sub.resumesOn
     arrangements.push({
       key: `subscription:${sub.id}`,
       customerId: sub.customerId,
@@ -366,12 +396,16 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
       prepaid: false,
       months: 1,
       startDate: sub.startDate ?? today,
+      squareSubscriptionId: sub.id,
+      pausedFrom: sub.pausedFrom,
+      resumesOn: sub.resumesOn,
       coveredUntil: sub.chargedThroughDate ? addDays(sub.chargedThroughDate, -1) : undefined,
+      nextInvoiceDate: nextBill,
       overdueCents: 0,
       paidCents: 0,
       isNew: (sub.startDate ?? today) >= STATS_SINCE,
       status,
-      renews: status === 'active' && !sub.canceledDate,
+      renews: !!nextBill,
       endedOn: status === 'ended' ? (sub.canceledDate ?? sub.chargedThroughDate) : undefined,
     })
   }
@@ -425,7 +459,8 @@ export function computeMembershipStats(data: MembershipSquareData): MembershipSt
   const prepaid = arrangements
     .filter((a) => a.prepaid && a.status !== 'ended')
     .sort((a, b) => (a.coveredUntil ?? '').localeCompare(b.coveredUntil ?? ''))
-  const overdue = counted.filter((a) => a.status === 'overdue').sort((a, b) => (a.overdueSince ?? '').localeCompare(b.overdueSince ?? ''))
+  // Lapsed with an unpaid invoice, or still billing but with an earlier invoice left unpaid.
+  const overdue = counted.filter((a) => a.overdueCents > 0).sort((a, b) => (a.overdueSince ?? '').localeCompare(b.overdueSince ?? ''))
   const ended = arrangements
     .filter((a) => a.status === 'ended' && !a.switched && (a.endedOn ?? '') >= STATS_SINCE)
     .sort((a, b) => (b.endedOn ?? '').localeCompare(a.endedOn ?? ''))
@@ -583,9 +618,11 @@ export async function loadMembershipSquareData(): Promise<MembershipSquareData> 
     }
   })
 
-  // Names for customers that only appear on subscriptions or website payments.
+  // Contact details for everyone who pays (the member list sync needs email and phone, not just names).
   const customers = new Map(subscriptions.customers)
-  const missing = Array.from(new Set(webPayments.map((p) => p.customerId).filter((id): id is string => !!id && !customers.has(id))))
+  const missing = Array.from(
+    new Set([...webPayments.map((p) => p.customerId), ...invoices.map((i) => i.customerId)].filter((id): id is string => !!id && !customers.has(id))),
+  )
   if (missing.length > 0) for (const [id, c] of await fetchCustomers(missing)) customers.set(id, c)
 
   return { today: torontoDate(), invoices, webPayments, subscriptions, customers, ...pricing }
