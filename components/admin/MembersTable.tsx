@@ -42,6 +42,22 @@ const money = (cents: number) => new Intl.NumberFormat('en-CA', { style: 'curren
 
 type StatusFilter = MemberStatus | 'All' | 'Pre-paid'
 
+const PLAN_GROUPS = ['Adults', "Women's", 'Youth'] as const
+type PlanGroup = (typeof PLAN_GROUPS)[number]
+
+/** Youth and Women's plans by name; every other plan (Adult, Student, First Responders, Legacy…) is an adult plan. */
+function planGroup(plan: string): PlanGroup {
+  const category = planCategory(plan)
+  if (category === 'Youth / Kids') return 'Youth'
+  if (category === "Women's Only") return "Women's"
+  return 'Adults'
+}
+
+/** Plan groups across all of a row's memberships (a parent paying for Adult + Youth is in both). */
+function planGroupsOf(m: Member) {
+  return new Set([m.plan, ...m.otherMemberships.map((o) => o.plan)].filter((p): p is string => !!p).map(planGroup))
+}
+
 /**
  * Every membership on the row that's active today, with how many people it covers and whether it's
  * pre-paid. Two of the same plan type for one person (e.g. a duplicate invoice series) count once,
@@ -176,6 +192,7 @@ export default function MembersTable({ members }: { members: Member[] }) {
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<StatusFilter>('Active')
   const [missingWaiverOnly, setMissingWaiverOnly] = useState(false)
+  const [group, setGroup] = useState<PlanGroup | 'All'>('All')
 
   const counts = useMemo(() => {
     const c = Object.fromEntries(STATUSES.map((s) => [s, 0])) as Record<MemberStatus, number>
@@ -189,7 +206,7 @@ export default function MembersTable({ members }: { members: Member[] }) {
     let prepaid = 0
     let prepaidRows = 0
     for (const m of members) {
-      const active = activeMemberships(m)
+      const active = activeMemberships(m).filter((a) => group === 'All' || planGroup(a.plan) === group)
       for (const a of active) {
         if (a.prepaid) prepaid += a.people
         else monthly += a.people
@@ -197,7 +214,7 @@ export default function MembersTable({ members }: { members: Member[] }) {
       if (active.some((a) => a.prepaid)) prepaidRows++
     }
     return { monthly, prepaid, total: monthly + prepaid, prepaidRows }
-  }, [members])
+  }, [members, group])
 
   const missingWaiverCount = useMemo(() => members.filter((m) => !m.waiverSignedAt && m.status === 'Active').length, [members])
 
@@ -207,6 +224,7 @@ export default function MembersTable({ members }: { members: Member[] }) {
     const rows = members.filter((m) => {
       if (status === 'Pre-paid' ? prepaidUntil(m) === undefined : status !== 'All' && m.status !== status) return false
       if (missingWaiverOnly && m.waiverSignedAt) return false
+      if (group !== 'All' && !planGroupsOf(m).has(group)) return false
       if (!q) return true
       return (
         m.name.toLowerCase().includes(q) ||
@@ -218,7 +236,19 @@ export default function MembersTable({ members }: { members: Member[] }) {
     })
     // Pre-paid: soonest to expire first.
     return status === 'Pre-paid' ? rows.sort((a, b) => (prepaidUntil(a) ?? '').localeCompare(prepaidUntil(b) ?? '')) : rows
-  }, [members, query, status, missingWaiverOnly])
+  }, [members, query, status, missingWaiverOnly, group])
+
+  // Rows in the chosen status (and waiver filter) for each plan group, for the chip counts.
+  const groupCounts = useMemo(() => {
+    const inStatus = members.filter(
+      (m) =>
+        (status === 'Pre-paid' ? prepaidUntil(m) !== undefined : status === 'All' || m.status === status) &&
+        !(missingWaiverOnly && m.waiverSignedAt),
+    )
+    const c: Record<PlanGroup | 'All', number> = { All: inStatus.length, Adults: 0, "Women's": 0, Youth: 0 }
+    for (const m of inStatus) for (const g of planGroupsOf(m)) c[g]++
+    return c
+  }, [members, status, missingWaiverOnly])
 
   function downloadCsv() {
     const blob = new Blob([toCsv(filtered)], { type: 'text/csv;charset=utf-8' })
@@ -248,7 +278,7 @@ export default function MembersTable({ members }: { members: Member[] }) {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
         {[
           {
-            label: 'Current members today',
+            label: group === 'All' ? 'Current members today' : `Current ${group === 'Youth' ? 'youth' : group === 'Adults' ? 'adult' : "women's"} members today`,
             value: current.total,
             note: `${current.monthly} monthly + ${current.prepaid} pre-paid`,
           },
@@ -297,6 +327,23 @@ export default function MembersTable({ members }: { members: Member[] }) {
             Export CSV
           </button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        <span className="text-xs font-semibold uppercase tracking-wider text-gray-500 mr-1">Plan</span>
+        {(['All', ...PLAN_GROUPS] as const).map((g) => (
+          <button
+            key={g}
+            type="button"
+            onClick={() => setGroup(g)}
+            aria-pressed={group === g}
+            className={`text-sm font-semibold px-3 py-1.5 rounded-full border transition-colors ${
+              group === g ? 'bg-white text-black border-white' : 'bg-zinc-900 text-gray-300 border-white/10 hover:border-white/30'
+            }`}
+          >
+            {g === 'All' ? 'All plans' : g} <span className="opacity-70">{groupCounts[g]}</span>
+          </button>
+        ))}
       </div>
 
       <p className="text-xs text-gray-500 mb-2">
