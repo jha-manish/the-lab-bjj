@@ -52,7 +52,14 @@ function readPassword(prompt) {
     rl._writeToOutput = (s) => {
       if (s.startsWith(prompt)) rl.output.write(prompt)
     }
+    // Ctrl+C / Ctrl+D closes the prompt without an answer: stop cleanly, nothing saved.
+    let answered = false
+    rl.on('SIGINT', () => fail('Cancelled. Nothing was saved.'))
+    rl.on('close', () => {
+      if (!answered) fail('Cancelled. Nothing was saved.')
+    })
     rl.question(prompt, (answer) => {
+      answered = true
       rl.close()
       process.stdout.write('\n')
       resolve(answer)
