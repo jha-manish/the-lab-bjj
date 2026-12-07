@@ -78,7 +78,7 @@ async function fetchPlanNames(variationIds: string[]): Promise<Map<string, strin
   return names
 }
 
-async function fetchCustomers(customerIds: string[]): Promise<Map<string, SquareCustomer>> {
+export async function fetchCustomers(customerIds: string[]): Promise<Map<string, SquareCustomer>> {
   const customers = new Map<string, SquareCustomer>()
   for (let i = 0; i < customerIds.length; i += 100) {
     const data = await postJson('/customers/bulk-retrieve', { customer_ids: customerIds.slice(i, i + 100) }, 'customers')

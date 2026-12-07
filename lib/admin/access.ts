@@ -18,5 +18,5 @@ export async function checkAdminAccess(): Promise<AdminCheck> {
 
 /** Only same-site paths under /admin, so a crafted link can't bounce staff to another site after sign-in. */
 export function safeAdminRedirect(next: string | null | undefined) {
-  return next && /^\/admin(\/[A-Za-z0-9/_-]*)?(\?[^\s]*)?$/.test(next) && !next.startsWith('/admin/login') ? next : '/admin/members'
+  return next && /^\/admin(\/[A-Za-z0-9/_-]*)?(\?[^\s]*)?$/.test(next) && !next.startsWith('/admin/login') ? next : '/admin/dashboard'
 }
