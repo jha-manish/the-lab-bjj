@@ -1,4 +1,6 @@
 import type { NextConfig } from 'next'
+import { PHASE_DEVELOPMENT_SERVER } from 'next/constants'
+import { setupDevPlatform } from '@cloudflare/next-on-pages/next-dev'
 
 const nextConfig: NextConfig = {
   images: {
@@ -21,4 +23,9 @@ const nextConfig: NextConfig = {
   },
 }
 
-export default nextConfig
+// `next dev` gets the Cloudflare bindings from wrangler.toml, so the D1
+// database "DB" is a local SQLite copy under .wrangler/state.
+export default async function config(phase: string): Promise<NextConfig> {
+  if (phase === PHASE_DEVELOPMENT_SERVER) await setupDevPlatform()
+  return nextConfig
+}

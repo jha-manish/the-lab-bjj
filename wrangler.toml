@@ -3,3 +3,12 @@ compatibility_date = "2025-01-01"
 compatibility_flags = ["nodejs_compat"]
 
 pages_build_output_dir = ".vercel/output/static"
+
+# Members, waivers, memberships and bookings. Schema lives in ./migrations
+# (apply with: npx wrangler d1 migrations apply thelab --remote).
+# Pages reads bindings from this file on deploy, so the live site gets DB automatically.
+[[d1_databases]]
+binding = "DB"
+database_name = "thelab"
+database_id = "adc8cc58-f1ac-4597-b76b-b7fecfa0bd9f"
+migrations_dir = "migrations"

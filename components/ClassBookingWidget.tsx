@@ -5,7 +5,7 @@ import type { KeyboardEvent } from 'react'
 import { TRIAL_CLASSES, type TrialClass } from '@/lib/trial-classes'
 import { trackTrialBooked } from '@/lib/analytics'
 import { getStoredAttribution } from '@/lib/attribution'
-import WaiverCallout from '@/components/WaiverCallout'
+import WaiverFields, { EMPTY_WAIVER_FORM, formatPhoneInput, isWaiverReady, toWaiverPayload, useCurrentWaiver } from '@/components/WaiverFields'
 
 const LEVEL_COLORS: Record<string, string> = {
   'All Levels': 'bg-blue-500/20 text-blue-400 border-blue-500/30',
@@ -66,17 +66,6 @@ function labelDate(d: Date) {
   return { weekday, day, month }
 }
 
-function formatPhoneInput(value: string) {
-  const digits = value.replace(/\D/g, '').replace(/^1(?=\d{10})/, '').slice(0, 10)
-  const areaCode = digits.slice(0, 3)
-  const prefix = digits.slice(3, 6)
-  const lineNumber = digits.slice(6, 10)
-
-  if (digits.length <= 3) return areaCode ? `(${areaCode}` : ''
-  if (digits.length <= 6) return `(${areaCode}) ${prefix}`
-  return `(${areaCode}) ${prefix}-${lineNumber}`
-}
-
 // ── Types ─────────────────────────────────────────────────────────────────
 interface Slot {
   startAt: string
@@ -84,7 +73,7 @@ interface Slot {
 }
 
 type AvailabilityByKey = Record<string, Slot[]>
-type Step = 'class' | 'date' | 'details' | 'confirm'
+type Step = 'class' | 'date' | 'details' | 'waiver' | 'confirm'
 
 // ── Main component ─────────────────────────────────────────────────────────
 export default function ClassBookingWidget({
@@ -104,6 +93,8 @@ export default function ClassBookingWidget({
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [confirmedBooking, setConfirmedBooking] = useState<{ id: string; startAt: string } | null>(null)
+  const [waiverForm, setWaiverForm] = useState(EMPTY_WAIVER_FORM)
+  const { waiverText, loadError: waiverLoadError, load: loadWaiverText } = useCurrentWaiver()
 
   const stepRef = useRef<HTMLDivElement>(null)
   const nameInputRef = useRef<HTMLInputElement>(null)
@@ -182,7 +173,15 @@ export default function ClassBookingWidget({
     if (event.key !== 'Enter') return
 
     event.preventDefault()
-    void submitBooking()
+    goToWaiver()
+  }
+
+  function goToWaiver() {
+    if (!form.name || !form.email || !form.phone) return
+    setSubmitError(null)
+    setStep('waiver')
+    loadWaiverText()
+    scrollToStep()
   }
 
   function handleDetailsKeyboardLoop(event: KeyboardEvent<HTMLDivElement>) {
@@ -212,9 +211,13 @@ export default function ClassBookingWidget({
     }
   }
 
+  const isKidsClass = selectedClass?.level === 'Ages 5–14'
+  const waiverReady = isWaiverReady(waiverForm, { forChild: isKidsClass, signerName: form.name })
+
   async function submitBooking() {
     if (!selectedClass || !selectedSlot) return
     if (!form.name || !form.email || !form.phone || submitting) return
+    if (!waiverText || !waiverReady) return
     setSubmitting(true)
     setSubmitError(null)
     const seg = selectedSlot.appointmentSegments[0]
@@ -232,6 +235,7 @@ export default function ClassBookingWidget({
           customerEmail: form.email,
           customerPhone: form.phone,
           attribution: getStoredAttribution(),
+          waiver: toWaiverPayload(waiverForm, waiverText, isKidsClass),
         }),
       })
       const data = (await res.json()) as { booking?: { id: string; startAt?: string }; error?: string }
@@ -251,7 +255,7 @@ export default function ClassBookingWidget({
   }
 
   // ── Progress bar ──────────────────────────────────────────────────────
-  const STEPS: Step[] = ['class', 'date', 'details', 'confirm']
+  const STEPS: Step[] = ['class', 'date', 'details', 'waiver', 'confirm']
   const stepIdx = STEPS.indexOf(step)
 
   return (
@@ -259,8 +263,8 @@ export default function ClassBookingWidget({
       {/* Progress */}
       {step !== 'confirm' && (
         <div className="flex items-center gap-2 mb-8">
-          {(['class', 'date', 'details'] as Step[]).map((s, i) => {
-            const labels = ['Class', 'Date & Time', 'Details']
+          {(['class', 'date', 'details', 'waiver'] as Step[]).map((s, i) => {
+            const labels = ['Class', 'Date & Time', 'Details', 'Waiver']
             const done = STEPS.indexOf(s) < stepIdx
             const active = s === step
             return (
@@ -458,17 +462,13 @@ export default function ClassBookingWidget({
                 />
               </div>
 
-              {submitError && (
-                <p className="text-red-400 text-sm bg-red-400/10 border border-red-400/20 rounded-lg px-3 py-2">{submitError}</p>
-              )}
-
               <button
                 ref={confirmButtonRef}
-                onClick={submitBooking}
-                disabled={submitting || !form.name || !form.email || !form.phone}
+                onClick={goToWaiver}
+                disabled={!form.name || !form.email || !form.phone}
                 className="mt-2 bg-teal-500 hover:bg-teal-400 disabled:opacity-50 disabled:cursor-not-allowed text-black font-black px-6 py-3 rounded-lg text-base transition-colors"
               >
-                {submitting ? 'Booking…' : 'Confirm Free Trial →'}
+                Continue to waiver →
               </button>
 
               <p className="text-gray-600 text-xs text-center">
@@ -478,7 +478,52 @@ export default function ClassBookingWidget({
           </div>
         )}
 
-        {/* ── Step 5: Confirmation ───────────────────────────────────── */}
+        {/* ── Step 5: Waiver ─────────────────────────────────────────── */}
+        {step === 'waiver' && selectedClass && selectedSlot && (
+          <div>
+            <div className="flex items-center gap-3 mb-6">
+              <button onClick={() => setStep('details')} className="flex items-center gap-1.5 text-sm font-semibold text-gray-400 bg-zinc-800 hover:bg-zinc-700 border border-white/10 hover:border-white/20 px-3 py-1.5 rounded-lg transition-colors">
+                ← Back
+              </button>
+              <div>
+                <p className="text-xs text-gray-500 uppercase tracking-widest font-semibold">
+                  {selectedClass.name} · {formatSlotTime(selectedSlot.startAt)} · {formatSlotDay(selectedSlot.startAt)}
+                </p>
+                <p className="font-black text-white">Sign the waiver</p>
+              </div>
+            </div>
+
+            <div className="bg-zinc-900 border border-white/10 rounded-xl p-6 flex flex-col gap-5">
+              <WaiverFields
+                value={waiverForm}
+                onChange={setWaiverForm}
+                forChild={isKidsClass}
+                signerName={form.name}
+                waiverText={waiverText}
+                loadError={waiverLoadError}
+                onSubmit={() => void submitBooking()}
+                idPrefix="trial-waiver"
+              />
+
+              {submitError && (
+                <p className="text-red-400 text-sm bg-red-400/10 border border-red-400/20 rounded-lg px-3 py-2">{submitError}</p>
+              )}
+
+              <button
+                onClick={submitBooking}
+                disabled={submitting || !waiverText || !waiverReady}
+                className="bg-teal-500 hover:bg-teal-400 disabled:opacity-50 disabled:cursor-not-allowed text-black font-black px-6 py-3 rounded-lg text-base transition-colors"
+              >
+                {submitting ? 'Booking…' : 'Sign & Book Free Trial →'}
+              </button>
+              <p className="text-gray-600 text-xs text-center">
+                Signed {new Date().toLocaleDateString('en-CA', { timeZone: ET, year: 'numeric', month: 'long', day: 'numeric' })} by typing your name.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* ── Step 6: Confirmation ───────────────────────────────────── */}
         {step === 'confirm' && confirmedBooking && selectedClass && (
           <div className="text-center py-8">
             <div className="w-16 h-16 rounded-full bg-teal-500/20 flex items-center justify-center mx-auto mb-6">
@@ -494,7 +539,9 @@ export default function ClassBookingWidget({
               A confirmation has been sent to <span className="text-white">{form.email}</span>.
               Arrive 10–15 minutes early so we can show you around.
             </p>
-            <WaiverCallout />
+            <p className="inline-flex items-center gap-2 text-sm text-teal-300 bg-teal-500/10 border border-teal-500/30 rounded-full px-4 py-1.5 mb-8">
+              ✓ Waiver signed{isKidsClass && waiverForm.childFirstName ? ` for ${waiverForm.childFirstName}` : ''}
+            </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <a
                 href="https://maps.app.goo.gl/aJwg6Sc1smkmKRTz7"
@@ -505,7 +552,7 @@ export default function ClassBookingWidget({
                 📍 Get directions
               </a>
               <button
-                onClick={() => { setStep('class'); setSelectedClass(null); setSelectedSlot(null); setWeekOffset(0); setForm({ name: '', email: '', phone: '' }); setConfirmedBooking(null) }}
+                onClick={() => { setStep('class'); setSelectedClass(null); setSelectedSlot(null); setWeekOffset(0); setForm({ name: '', email: '', phone: '' }); setWaiverForm(EMPTY_WAIVER_FORM); setConfirmedBooking(null) }}
                 className="text-teal-400 hover:text-teal-300 font-semibold text-sm transition-colors px-6 py-3"
               >
                 Book another class

@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { SubscriptionPlanVariation } from '@/lib/square'
-import WaiverCallout from '@/components/WaiverCallout'
+import MemberPhotoField from '@/components/MemberPhotoField'
+import WaiverFields, { EMPTY_WAIVER_FORM, formatPhoneInput, isWaiverReady, toWaiverPayload, useCurrentWaiver } from '@/components/WaiverFields'
 import { trackSubscriptionStarted } from '@/lib/analytics'
+import { isYouthPlanName } from '@/lib/memberships'
 
 declare global {
   interface Window {
@@ -44,7 +46,7 @@ function formatCadence(cadence: string) {
   return CADENCE_LABELS[cadence] ?? cadence.toLowerCase().replace(/_/g, ' ')
 }
 
-type Step = 'plan' | 'details' | 'confirm'
+type Step = 'plan' | 'details' | 'waiver' | 'payment' | 'confirm'
 
 export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanVariation[] }) {
   const [step, setStep] = useState<Step>('plan')
@@ -55,12 +57,21 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [confirmedSubscriptionId, setConfirmedSubscriptionId] = useState<string | null>(null)
+  const [waiverForm, setWaiverForm] = useState(EMPTY_WAIVER_FORM)
+  const [memberPhoto, setMemberPhoto] = useState<string | null>(null)
+  const { waiverText, loadError: waiverLoadError, load: loadWaiverText } = useCurrentWaiver()
+
+  const planLabel = selectedPlan ? (selectedPlan.planName ?? selectedPlan.name) : ''
+  const forChild = isYouthPlanName(planLabel)
+  const detailsReady = form.name.trim() !== '' && /\S+@\S+\.\S+/.test(form.email) && form.phone.replace(/\D/g, '').length >= 10
+  // The waiver step also takes a photo of whoever trains.
+  const waiverReady = isWaiverReady(waiverForm, { forChild, signerName: form.name }) && memberPhoto !== null
 
   const stepRef = useRef<HTMLDivElement>(null)
 
-  // Mount Square Web Payments SDK card form once we're on the details step
+  // Mount Square Web Payments SDK card form once we're on the payment step
   useEffect(() => {
-    if (step !== 'details') return
+    if (step !== 'payment') return
     const appId = process.env.NEXT_PUBLIC_SQUARE_APP_ID!
     const locationId = process.env.NEXT_PUBLIC_SQUARE_LOCATION_ID!
 
@@ -114,9 +125,24 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
     scrollToStep()
   }
 
+  function goToWaiver() {
+    if (!detailsReady) return
+    setError('')
+    setStep('waiver')
+    loadWaiverText()
+    scrollToStep()
+  }
+
+  function goToPayment() {
+    if (!waiverReady || !waiverText) return
+    setError('')
+    setStep('payment')
+    scrollToStep()
+  }
+
   async function handleSubmit() {
-    if (!cardInstance || !selectedPlan) return
-    if (!form.name || !form.email || !form.phone || submitting) return
+    if (!cardInstance || !selectedPlan || !waiverText) return
+    if (!detailsReady || !waiverReady || submitting) return
     setSubmitting(true)
     setError('')
 
@@ -162,6 +188,8 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
           customerName: form.name,
           customerEmail: form.email,
           customerPhone: form.phone,
+          waiver: toWaiverPayload(waiverForm, waiverText, forChild),
+          photo: memberPhoto,
         }),
       })
       const data = (await res.json()) as { subscription?: { id: string }; error?: string }
@@ -188,6 +216,8 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
     setStep('plan')
     setSelectedPlan(null)
     setForm({ name: '', email: '', phone: '' })
+    setWaiverForm(EMPTY_WAIVER_FORM)
+    setMemberPhoto(null)
     setConfirmedSubscriptionId(null)
   }
 
@@ -274,7 +304,7 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
 
             <div className="flex flex-col gap-4">
               <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-1.5">Full name</label>
+                <label className="block text-sm font-semibold text-gray-300 mb-1.5">{forChild ? 'Your full name (parent or guardian)' : 'Full name'}</label>
                 <input
                   type="text"
                   value={form.name}
@@ -298,11 +328,90 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
                 <input
                   type="tel"
                   value={form.phone}
-                  onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+                  onChange={(e) => setForm((f) => ({ ...f, phone: formatPhoneInput(e.target.value) }))}
                   placeholder="(226) 555-0100"
                   className="w-full bg-zinc-950 border border-white/10 rounded-lg px-4 py-2.5 text-white placeholder-gray-600 focus:outline-none focus:border-teal-500 transition-colors"
                 />
               </div>
+              <button
+                onClick={goToWaiver}
+                disabled={!detailsReady}
+                className="mt-2 bg-teal-500 hover:bg-teal-400 disabled:opacity-50 disabled:cursor-not-allowed text-black font-black px-6 py-3 rounded-lg text-base transition-colors"
+              >
+                Continue to waiver →
+              </button>
+              <p className="text-gray-600 text-xs text-center">
+                {forChild ? 'Enter your own details as the parent or guardian. You’ll add your child next.' : 'Next: sign the waiver, then add your card.'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {step === 'waiver' && selectedPlan && (
+          <div className="bg-zinc-900 border border-white/10 rounded-xl p-6 max-w-xl">
+            <div className="flex items-center gap-3 mb-6">
+              <button
+                onClick={() => setStep('details')}
+                className="flex items-center gap-1.5 text-sm font-semibold text-gray-400 bg-zinc-800 hover:bg-zinc-700 border border-white/10 hover:border-white/20 px-3 py-1.5 rounded-lg transition-colors"
+              >
+                ← Back
+              </button>
+              <div>
+                <p className="text-xs text-gray-500 uppercase tracking-widest font-semibold">{planLabel}</p>
+                <p className="font-black text-white">Sign the waiver</p>
+              </div>
+            </div>
+
+            <WaiverFields
+              value={waiverForm}
+              onChange={setWaiverForm}
+              forChild={forChild}
+              signerName={form.name}
+              waiverText={waiverText}
+              loadError={waiverLoadError}
+              onSubmit={goToPayment}
+              idPrefix="membership-waiver"
+            />
+
+            <div className="mt-6 pt-6 border-t border-white/10">
+              <MemberPhotoField
+                value={memberPhoto}
+                onChange={setMemberPhoto}
+                forChild={forChild}
+                childName={waiverForm.childFirstName}
+                idPrefix="membership-photo"
+              />
+            </div>
+
+            <button
+              onClick={goToPayment}
+              disabled={!waiverText || !waiverReady}
+              className="mt-6 w-full bg-teal-500 hover:bg-teal-400 disabled:opacity-50 disabled:cursor-not-allowed text-black font-black px-6 py-3 rounded-lg text-base transition-colors"
+            >
+              Sign &amp; continue to payment →
+            </button>
+          </div>
+        )}
+
+        {step === 'payment' && selectedPlan && (
+          <div className="bg-zinc-900 border border-white/10 rounded-xl p-6 max-w-md">
+            <div className="flex items-center gap-3 mb-6">
+              <button
+                onClick={() => setStep('waiver')}
+                className="flex items-center gap-1.5 text-sm font-semibold text-gray-400 bg-zinc-800 hover:bg-zinc-700 border border-white/10 hover:border-white/20 px-3 py-1.5 rounded-lg transition-colors"
+              >
+                ← Back
+              </button>
+              <div>
+                <p className="text-xs text-gray-500 uppercase tracking-widest font-semibold">Subscribing to</p>
+                <p className="font-black text-white">{planLabel}</p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-4">
+              <p className="inline-flex self-start items-center gap-2 text-xs text-teal-300 bg-teal-500/10 border border-teal-500/30 rounded-full px-3 py-1">
+                ✓ Waiver and photo ready{forChild && waiverForm.childFirstName ? ` for ${waiverForm.childFirstName}` : ''}
+              </p>
               <div>
                 <label className="block text-sm font-semibold text-gray-300 mb-1.5">Card</label>
                 <div id="subscription-card-container" className="bg-zinc-950 border border-white/10 rounded-lg px-3 py-2 min-h-[44px]" />
@@ -312,12 +421,14 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
 
               <button
                 onClick={handleSubmit}
-                disabled={submitting || !cardReady || !form.name || !form.email || !form.phone}
+                disabled={submitting || !cardReady || !waiverReady}
                 className="mt-2 bg-teal-500 hover:bg-teal-400 disabled:opacity-50 disabled:cursor-not-allowed text-black font-black px-6 py-3 rounded-lg text-base transition-colors"
               >
                 {submitting ? 'Setting up…' : 'Start Subscription →'}
               </button>
-              <p className="text-gray-600 text-xs text-center">Your card is saved securely with Square — billed automatically each cycle.</p>
+              <p className="text-gray-600 text-xs text-center">
+                Your waiver is saved when you subscribe. Your card is saved securely with Square and billed automatically each cycle.
+              </p>
             </div>
           </div>
         )}
@@ -333,7 +444,11 @@ export default function SubscriptionSignup({ plans }: { plans: SubscriptionPlanV
               subscription is active. You&apos;ll be billed automatically each cycle.
             </p>
             <p className="text-gray-600 text-xs mb-6">Reference: {confirmedSubscriptionId}</p>
-            <WaiverCallout />
+            <div className="mb-6">
+              <p className="inline-flex items-center gap-2 text-sm text-teal-300 bg-teal-500/10 border border-teal-500/30 rounded-full px-4 py-1.5">
+                ✓ Waiver signed{forChild && waiverForm.childFirstName ? ` for ${waiverForm.childFirstName}` : ''}
+              </p>
+            </div>
             <button onClick={reset} className="text-teal-400 hover:text-teal-300 font-semibold text-sm transition-colors">
               Set up another subscription
             </button>

@@ -15,7 +15,7 @@ export default function FloatingContact() {
   // top of the booking widget's per-class "Select" button — the exact CTA
   // that converts a visitor into a trial booking. /book already surfaces
   // contact info in its own sidebar, so skip the floating duplicate there.
-  if (pathname === '/book') return null
+  if (pathname === '/book' || pathname.startsWith('/admin')) return null
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()

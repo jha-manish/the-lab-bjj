@@ -36,6 +36,13 @@ export default function PrivacyPolicy() {
               <li>Phone number</li>
               <li>Payment information (processed securely by Square — we do not store card details)</li>
               <li>Booking and transaction history</li>
+              <li>
+                Your signed waiver, emergency contact and, for children, their name and date of birth
+              </li>
+              <li>
+                A photo of each member, taken when signing up for a membership, so our coaches can recognise members at
+                check-in (only gym staff can see it)
+              </li>
               <li>Website activity, device information, referral source, and advertising campaign information</li>
             </ul>
           </div>
