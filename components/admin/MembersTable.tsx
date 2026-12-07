@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import { MEMBER_STATUSES as STATUSES, type Member, type MemberStatus } from '@/lib/admin/members'
+import { planCategory } from '@/lib/memberships'
 
 const STATUS_STYLES: Record<MemberStatus, string> = {
   Active: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
@@ -39,7 +40,37 @@ function billingLabel(m: Member) {
 
 const money = (cents: number) => new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD' }).format(cents / 100)
 
-type StatusFilter = MemberStatus | 'All'
+type StatusFilter = MemberStatus | 'All' | 'Pre-paid'
+
+/**
+ * Every membership on the row that's active today, with how many people it covers and whether it's
+ * pre-paid. Two of the same plan type for one person (e.g. a duplicate invoice series) count once,
+ * the same way the dashboard counts them.
+ */
+function activeMemberships(m: Member) {
+  const primary =
+    m.status === 'Active'
+      ? [{ plan: m.plan ?? '', prepaid: m.kind === 'prepaid' && (m.periodMonths ?? 2) > 1, people: m.peopleCount, paidThrough: m.paidThrough }]
+      : []
+  const others = m.otherMemberships
+    .filter((o) => o.status === 'Active')
+    .map((o) => ({ plan: o.plan, prepaid: o.prepaid, people: o.peopleCount, paidThrough: o.paidThrough }))
+  const byType = new Map<string, (typeof primary)[number]>()
+  for (const a of [...primary, ...others]) {
+    const key = planCategory(a.plan)
+    const existing = byType.get(key)
+    if (!existing || a.people > existing.people) byType.set(key, a)
+  }
+  return Array.from(byType.values())
+}
+
+/** Earliest expiry among the row's current pre-paid memberships, or undefined if none. */
+function prepaidUntil(m: Member) {
+  return activeMemberships(m)
+    .filter((a) => a.prepaid)
+    .map((a) => a.paidThrough ?? '9999-12-31')
+    .sort()[0]
+}
 
 function formatDate(value?: string) {
   if (!value) return '—'
@@ -152,13 +183,29 @@ export default function MembersTable({ members }: { members: Member[] }) {
     return c
   }, [members])
 
+  // People training today: every active membership counts its people (one invoice can cover two kids).
+  const current = useMemo(() => {
+    let monthly = 0
+    let prepaid = 0
+    let prepaidRows = 0
+    for (const m of members) {
+      const active = activeMemberships(m)
+      for (const a of active) {
+        if (a.prepaid) prepaid += a.people
+        else monthly += a.people
+      }
+      if (active.some((a) => a.prepaid)) prepaidRows++
+    }
+    return { monthly, prepaid, total: monthly + prepaid, prepaidRows }
+  }, [members])
+
   const missingWaiverCount = useMemo(() => members.filter((m) => !m.waiverSignedAt && m.status === 'Active').length, [members])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     const qDigits = q.replace(/\D/g, '')
-    return members.filter((m) => {
-      if (status !== 'All' && m.status !== status) return false
+    const rows = members.filter((m) => {
+      if (status === 'Pre-paid' ? prepaidUntil(m) === undefined : status !== 'All' && m.status !== status) return false
       if (missingWaiverOnly && m.waiverSignedAt) return false
       if (!q) return true
       return (
@@ -169,6 +216,8 @@ export default function MembersTable({ members }: { members: Member[] }) {
         (qDigits.length >= 3 && (m.phone ?? '').replace(/\D/g, '').includes(qDigits))
       )
     })
+    // Pre-paid: soonest to expire first.
+    return status === 'Pre-paid' ? rows.sort((a, b) => (prepaidUntil(a) ?? '').localeCompare(prepaidUntil(b) ?? '')) : rows
   }, [members, query, status, missingWaiverOnly])
 
   function downloadCsv() {
@@ -198,14 +247,19 @@ export default function MembersTable({ members }: { members: Member[] }) {
     <div>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
         {[
-          { label: 'Active members', value: counts.Active },
-          { label: 'Active, no waiver on file', value: missingWaiverCount },
+          {
+            label: 'Current members today',
+            value: current.total,
+            note: `${current.monthly} monthly + ${current.prepaid} pre-paid`,
+          },
+          { label: 'Pre-paid, still running', value: current.prepaid, note: 'Paid 3, 6 or 12 months up front' },
           { label: 'Payment overdue', value: counts.Overdue },
-          { label: 'Waiver only (trials, no membership)', value: counts['No membership'] },
+          { label: 'Active, no waiver on file', value: missingWaiverCount },
         ].map((s) => (
           <div key={s.label} className="bg-zinc-900 border border-white/10 rounded-xl px-4 py-3">
             <p className="text-2xl font-black">{s.value}</p>
             <p className="text-xs text-gray-400">{s.label}</p>
+            {s.note && <p className="text-xs text-gray-500 mt-0.5">{s.note}</p>}
           </div>
         ))}
       </div>
@@ -221,7 +275,9 @@ export default function MembersTable({ members }: { members: Member[] }) {
         />
         <div className="flex flex-wrap gap-2">
           {filterButton('All', 'All', members.length)}
-          {STATUSES.map((s) => filterButton(s, s, counts[s]))}
+          {STATUSES.flatMap((s) =>
+            s === 'Active' ? [filterButton(s, s, counts[s]), filterButton('Pre-paid', 'Pre-paid', current.prepaidRows)] : [filterButton(s, s, counts[s])],
+          )}
         </div>
         <div className="flex items-center gap-3 lg:ml-auto">
           <label className="flex items-center gap-2 text-sm text-gray-300 cursor-pointer">

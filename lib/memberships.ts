@@ -11,6 +11,22 @@ export function isYouthPlanName(name: string) {
   return /\b(youth|kids?|junior|children)\b/i.test(name)
 }
 
+/** Groups plan names from invoices, subscriptions and the website into one label. */
+export function planCategory(name: string) {
+  const n = name.toLowerCase()
+  if (/youth|kid|junior|child/.test(n)) return 'Youth / Kids'
+  if (/laurier/.test(n)) return 'Laurier Grappling Club'
+  if (/student/.test(n)) return 'Student'
+  if (/women/.test(n)) return "Women's Only"
+  if (/first responder|police|firefight|paramedic/.test(n)) return 'First Responders'
+  if (/legacy/.test(n)) return 'Legacy'
+  if (/family/.test(n)) return 'Family'
+  if (/fitness|24 ?hr/.test(n)) return 'Fitness'
+  if (/discounted/.test(n)) return 'Discounted'
+  if (/adult|unlimited|bjj|jiu|member/.test(n)) return 'Adult'
+  return 'Other'
+}
+
 /** Maps a Square subscription status onto ours. */
 export function membershipStatusFromSquare(status: string | undefined): MembershipStatus {
   switch (status) {

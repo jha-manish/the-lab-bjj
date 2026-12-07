@@ -38,7 +38,7 @@ export interface Member {
   peopleCount: number
   /** Set when someone else pays (e.g. a parent). */
   payerName?: string
-  otherMemberships: { plan: string; status: MemberStatus }[]
+  otherMemberships: { plan: string; status: MemberStatus; prepaid: boolean; peopleCount: number; paidThrough?: string }[]
   waiverSignedAt?: string
   waiverSource?: string
   emergencyContact?: string
@@ -117,6 +117,11 @@ export function effectiveStatus(m: Pick<MembershipRow, 'kind' | 'status' | 'end_
     default:
       return 'Cancelled'
   }
+}
+
+/** Paid up front for more than a month (3/6/12 months). Older rows without a period count by kind. */
+export function isPrepaidPlan(m: Pick<MembershipRow, 'kind' | 'period_months'>) {
+  return m.kind === 'prepaid' && (m.period_months ?? 2) > 1
 }
 
 function ageOn(dateOfBirth: string, today: string) {
@@ -215,7 +220,13 @@ export async function loadMembers(db: D1Database, today = torontoToday()): Promi
       overdueCents: primary?.row.overdue_cents ?? undefined,
       peopleCount: primary?.row.people_count ?? 1,
       payerName: payer ? fullName(payer) : undefined,
-      otherMemberships: ranked.slice(1).map((m) => ({ plan: m.row.plan_name, status: m.status })),
+      otherMemberships: ranked.slice(1).map((m) => ({
+        plan: m.row.plan_name,
+        status: m.status,
+        prepaid: isPrepaidPlan(m.row),
+        peopleCount: m.row.people_count ?? 1,
+        paidThrough: m.row.paid_through_date ?? undefined,
+      })),
       waiverSignedAt: waiver?.signed_at,
       waiverSource: waiver?.source,
       emergencyContact: person.emergency_contact_name ?? undefined,
