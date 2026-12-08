@@ -69,31 +69,17 @@ The cache-clear endpoint returns `404` in production.
 
 ## Admin Member List
 
-`/admin/members` is a staff-only list of every member, read from the `thelab` D1 database:
+`/admin/members` is a staff-only list of every member. **Square is the only record of billing**: membership status, plan, paid-through and next bill dates, pauses, overdue invoices and pre-paid expiry are read live from Square (subscriptions, recurring and one-off invoices, and website payments), the same way as the dashboard. The `thelab` D1 database keeps only what Square doesn't have:
 
-- **People** who train, with kids shown under their parent's contact details.
-- **Memberships**: subscriptions and pre-paid plans bought on the site, and Square subscriptions copied in with **Sync from Square**. Pre-paid memberships show as Expired once their end date passes.
+- **People** who train, with kids shown under their parent's contact details, and emergency contacts.
 - **Waivers**: the latest signature per person (date, and whether it was signed on the website).
+- **Member photos.**
+- **Memberships bought on the site**: who trains and who pays (Square only knows the payer, e.g. a parent buying for a child), linked by Square subscription or payment id.
 - **Trial bookings** made on the site.
 
-Press **Sync from Square** to copy in every Square subscription at the gym's location and refresh status, plan, paid-through and cancellation dates. It only adds and updates rows in the database; nothing is deleted and nothing is written to Square. New subscriptions are matched to an existing person by Square customer ID, then by email (preferring the person whose name matches, when several share an email).
+Each Square membership is matched to a person on the site by a membership bought on the site, then by Square customer ID, then by email (preferring the adult whose name matches). Square customers with no match (e.g. joined at the front desk and never signed online) still show, with Square's name and contact details, as missing a waiver.
 
-### Square webhooks (automatic updates)
-
-`/api/square/webhook` keeps subscription memberships current on its own: when Square reports a new subscription, a change (cancel, pause, resume, plan change) or a paid invoice, it re-reads that subscription from Square and applies the same update as **Sync from Square**. Every event is stored in the `square_events` table and processed once; if processing fails the endpoint replies with an error so Square retries (for up to 24 hours). **Sync from Square** stays useful as a catch-up.
-
-Setup, once:
-
-1. In the [Square Developer Console](https://developer.squareup.com/apps), open the app whose access token the site uses → **Webhooks → Subscriptions → Add subscription** (Production).
-2. URL: `https://labjiujitsu.com/api/square/webhook` (exactly the address the site is served from).
-3. Events: `subscription.created`, `subscription.updated`, `invoice.payment_made`.
-4. Save, then copy the subscription's **Signature key**.
-5. In Cloudflare Pages → the project → **Settings → Variables and Secrets** (Production), add:
-   - `SQUARE_WEBHOOK_SIGNATURE_KEY` = the signature key (as a secret)
-   - `SQUARE_WEBHOOK_URL` = `https://labjiujitsu.com/api/square/webhook` (the same URL as step 2; the signature covers it)
-6. Redeploy, then use **Send test event** in Square: it should get a 200. (Test events use made-up ids, so nothing changes in the database.)
-
-The webhook must stay reachable without a staff sign-in; it checks Square's signature instead.
+Square data is kept for 5 minutes in Cloudflare's edge cache (not the database) so filters and repeat visits are quick; **Refresh from Square** on the dashboard or member list clears it. If Square doesn't answer, the member list still shows people, waivers and photos, with a warning. Nothing is written to Square.
 
 ### Member photos
 

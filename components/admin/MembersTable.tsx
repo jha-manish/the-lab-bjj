@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { MEMBER_STATUSES as STATUSES, type Member, type MemberStatus } from '@/lib/admin/members'
+import { MEMBER_STATUSES as STATUSES, type Member, type MemberStatus } from '@/lib/admin/member-types'
 import { planCategory } from '@/lib/memberships'
 
 const STATUS_STYLES: Record<MemberStatus, string> = {
