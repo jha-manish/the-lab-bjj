@@ -1,10 +1,13 @@
 import type { Metadata } from 'next'
+import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import type { ReactNode } from 'react'
 import AdminHeader from '@/components/admin/AdminHeader'
+import RefreshSquareButton from '@/components/admin/RefreshSquareButton'
 import { checkAdminAccess } from '@/lib/admin/access'
 import { getDb, type D1Database } from '@/lib/db'
-import { computeMembershipStats, loadMembershipSquareData, type Arrangement, type MembershipStats } from '@/lib/admin/membership-stats'
+import { computeMembershipStats, type Arrangement, type MembershipStats } from '@/lib/admin/membership-stats'
+import { getMembershipSquareData } from '@/lib/admin/square-cache'
 
 export const runtime = 'edge'
 export const dynamic = 'force-dynamic'
@@ -308,17 +311,13 @@ function Dashboard({ stats, trainees }: { stats: MembershipStats; trainees: Reco
 async function loadPrepaidTrainees(db: D1Database): Promise<Record<string, string>> {
   const rows = await db
     .prepare(
-      `SELECT m.square_payment_id, m.square_source_key, p.first_name, p.last_name
+      `SELECT m.square_payment_id, p.first_name, p.last_name
        FROM memberships m JOIN people p ON p.id = m.person_id
-       WHERE m.kind = 'prepaid' AND m.person_id <> m.payer_id`,
+       WHERE m.kind = 'prepaid' AND m.person_id <> m.payer_id AND m.square_payment_id IS NOT NULL`,
     )
-    .all<{ square_payment_id: string | null; square_source_key: string | null; first_name: string; last_name: string }>()
+    .all<{ square_payment_id: string; first_name: string; last_name: string }>()
   const out: Record<string, string> = {}
-  for (const r of rows.results) {
-    const name = `${r.first_name} ${r.last_name}`.trim()
-    if (r.square_payment_id) out[`payment:${r.square_payment_id}`] = name
-    if (r.square_source_key) out[r.square_source_key] = name
-  }
+  for (const r of rows.results) out[`payment:${r.square_payment_id}`] = `${r.first_name} ${r.last_name}`.trim()
   return out
 }
 
@@ -329,8 +328,11 @@ export default async function AdminDashboardPage() {
   let stats: MembershipStats | undefined
   let trainees: Record<string, string> = {}
   let loadError: string | undefined
+  let fetchedAt: string | undefined
   try {
-    stats = computeMembershipStats(await loadMembershipSquareData())
+    const square = await getMembershipSquareData((await headers()).get('host'))
+    fetchedAt = square.fetchedAt
+    stats = computeMembershipStats(square.data)
     trainees = await loadPrepaidTrainees(getDb()).catch((err) => {
       console.error('Pre-paid trainee names failed to load', err)
       return {}
@@ -344,9 +346,12 @@ export default async function AdminDashboardPage() {
     <section className="bg-zinc-950 py-12 min-h-screen">
       <div className="max-w-7xl mx-auto px-4">
         <AdminHeader title="Dashboard" current="/admin/dashboard" staff={access}>
-          <p className="text-xs text-gray-500 sm:text-right max-w-xs">
-            Live from Square: subscriptions, invoices and website payments since {stats ? day(stats.since) : 'Sep 1, 2026'}. Reload for the latest.
-          </p>
+          <div className="flex flex-col sm:items-end gap-1">
+            <RefreshSquareButton fetchedAt={fetchedAt} />
+            <p className="text-xs text-gray-500 sm:text-right max-w-xs">
+              Subscriptions, invoices and website payments since {stats ? day(stats.since) : 'Sep 1, 2026'}.
+            </p>
+          </div>
         </AdminHeader>
 
         {loadError && (

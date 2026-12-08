@@ -1,12 +1,14 @@
 import type { Metadata } from 'next'
+import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import AdminHeader from '@/components/admin/AdminHeader'
 import MembersTable from '@/components/admin/MembersTable'
 import ImportWaiversButton from '@/components/admin/ImportWaiversButton'
-import SyncSquareButton from '@/components/admin/SyncSquareButton'
+import RefreshSquareButton from '@/components/admin/RefreshSquareButton'
 import { checkAdminAccess } from '@/lib/admin/access'
 import { hasImportedFormWaivers, loadMembers, type Member } from '@/lib/admin/members'
-import { lastSquareSync } from '@/lib/admin/square-sync'
+import { computeMembershipStats } from '@/lib/admin/membership-stats'
+import { getMembershipSquareData } from '@/lib/admin/square-cache'
 import { getDb } from '@/lib/db'
 
 export const runtime = 'edge'
@@ -17,21 +19,31 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
-function formatTimestamp(iso: string) {
-  return new Date(iso).toLocaleString('en-CA', { timeZone: 'America/Toronto', dateStyle: 'medium', timeStyle: 'short' })
-}
-
 export default async function AdminMembersPage() {
   const access = await checkAdminAccess()
   if (!access.ok) redirect('/admin/login?next=/admin/members')
 
   let members: Member[] = []
-  let lastSync: string | null = null
+  let fetchedAt: string | undefined
   let formWaiversImported = false
   let loadError: string | undefined
+  let squareError: string | undefined
   try {
     const db = getDb()
-    ;[members, lastSync, formWaiversImported] = await Promise.all([loadMembers(db), lastSquareSync(db), hasImportedFormWaivers(db)])
+    const [square, imported] = await Promise.all([
+      getMembershipSquareData((await headers()).get('host')).catch((err: unknown) => {
+        // Still show people, waivers and photos when Square doesn't answer.
+        console.error('Square read failed', err)
+        squareError = err instanceof Error ? err.message : 'Unknown error'
+        return undefined
+      }),
+      hasImportedFormWaivers(db),
+    ])
+    fetchedAt = square?.fetchedAt
+    formWaiversImported = imported
+    members = square
+      ? await loadMembers(db, computeMembershipStats(square.data).arrangements, square.data.customers, square.data.today)
+      : await loadMembers(db, [], new Map())
   } catch (err) {
     console.error('Member list load failed', err)
     loadError = err instanceof Error ? err.message : 'Unknown error'
@@ -41,12 +53,7 @@ export default async function AdminMembersPage() {
     <section className="bg-zinc-950 py-12 min-h-screen">
       <div className="max-w-7xl mx-auto px-4">
         <AdminHeader title="Members" current="/admin/members" staff={access}>
-          <div className="flex flex-col sm:items-end gap-1">
-            <SyncSquareButton />
-            <p className="text-xs text-gray-500">
-              {lastSync ? `Square memberships last synced ${formatTimestamp(lastSync)}` : 'Square memberships not synced yet'}
-            </p>
-          </div>
+          <RefreshSquareButton fetchedAt={fetchedAt} />
           <ImportWaiversButton />
         </AdminHeader>
 
@@ -55,9 +62,10 @@ export default async function AdminMembersPage() {
             Couldn&apos;t load members from the database: {loadError}
           </div>
         )}
-        {!loadError && !lastSync && (
-          <div className="mb-4 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
-            Memberships billed in Square (subscriptions, invoices and website pre-paid) aren&apos;t in the member list yet. Press <strong>Sync from Square</strong> to add them.
+        {squareError && (
+          <div className="mb-4 rounded-lg border border-red-400/30 bg-red-400/10 px-4 py-3 text-sm text-red-200">
+            Couldn&apos;t reach Square, so memberships aren&apos;t shown below (people, waivers and photos are): {squareError}. Try
+            Refresh from Square in a minute.
           </div>
         )}
         {!loadError && !formWaiversImported && (

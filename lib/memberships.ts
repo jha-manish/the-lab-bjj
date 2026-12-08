@@ -1,5 +1,6 @@
-// Records memberships sold on the site in D1. Square still does the billing;
-// these rows are our copy, linked to the person training and the payer.
+// Records memberships sold on the site in D1: who trains and who pays, which
+// Square doesn't know (it only has the payer). Square does the billing; the
+// admin pages read status and dates live from Square, not from these rows.
 
 // Type-only import: SubscriptionSignup (a client component) imports isYouthPlanName from here.
 import type { D1Database } from '@/lib/db'
@@ -63,14 +64,13 @@ export async function recordSubscriptionMembership(
 ): Promise<string> {
   const id = crypto.randomUUID()
   const now = new Date().toISOString()
-  // A Square webhook can arrive before this runs and insert the row from Square's
-  // data (attached to the payer). The site knows who actually trains, so it wins
-  // on person/payer/price; status and dates from Square are kept (they're as new or newer).
+  // An older Square sync may already have a row for this subscription (attached to
+  // the payer). The site knows who actually trains, so it wins on person/payer/price.
   const row = await db
     .prepare(
       `INSERT INTO memberships (id, person_id, payer_id, kind, plan_name, status, start_date, price_cents, currency,
-         square_subscription_id, square_plan_variation_id, billing, period_months, last_synced_at, created_at, updated_at)
-       VALUES (?, ?, ?, 'subscription', ?, ?, ?, ?, ?, ?, ?, 'square_subscription', 1, ?, ?, ?)
+         square_subscription_id, square_plan_variation_id, last_synced_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'subscription', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (square_subscription_id) DO UPDATE SET
          person_id = excluded.person_id,
          payer_id = excluded.payer_id,
@@ -106,12 +106,6 @@ export function prepaidEndDate(startDate: string, duration: { quantity: number; 
   return end.toISOString().slice(0, 10)
 }
 
-function durationInMonths(d: { quantity: number; unit: 'day' | 'week' | 'month' | 'year' }) {
-  if (d.unit === 'year') return d.quantity * 12
-  if (d.unit === 'month') return d.quantity
-  return null
-}
-
 export async function recordPrepaidMembership(
   db: D1Database,
   input: {
@@ -132,12 +126,12 @@ export async function recordPrepaidMembership(
   await db
     .prepare(
       `INSERT INTO memberships (id, person_id, payer_id, kind, plan_name, status, start_date, end_date, paid_through_date,
-         price_cents, currency, square_payment_id, billing, period_months, last_synced_at, created_at, updated_at)
-       VALUES (?, ?, ?, 'prepaid', ?, 'active', ?, ?, ?, ?, ?, ?, 'website', ?, ?, ?, ?)`,
+         price_cents, currency, square_payment_id, last_synced_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'prepaid', ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id, input.personId, input.payerId, input.planName, startDate, endDate, endDate,
-      input.priceCents, input.currency ?? 'CAD', input.squarePaymentId, durationInMonths(input.duration), now, now, now,
+      input.priceCents, input.currency ?? 'CAD', input.squarePaymentId, now, now, now,
     )
     .run()
   return id
