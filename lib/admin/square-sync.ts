@@ -18,7 +18,7 @@ import type { D1Database, D1PreparedStatement } from '@/lib/db'
 import { membershipStatusFromSquare, torontoDate, type MembershipStatus } from '@/lib/memberships'
 import type { SquareCustomer, SquareMembersData } from '@/lib/admin/square-members'
 import { namesAgree } from '@/lib/admin/waiver-import'
-import type { Arrangement } from '@/lib/admin/membership-stats'
+import { computeMembershipStats, loadMembershipSquareData, type Arrangement } from '@/lib/admin/membership-stats'
 
 export interface SyncResult {
   subscriptions: number
@@ -200,6 +200,8 @@ export async function syncSquareBilledMemberships(
   db: D1Database,
   arrangements: Arrangement[],
   customers: Map<string, SquareCustomer>,
+  /** When the Square data was read; stored as the last sync time. */
+  syncedAt?: string,
 ): Promise<FullSyncResult> {
   const now = new Date().toISOString()
   const statements: D1PreparedStatement[] = []
@@ -276,10 +278,91 @@ export async function syncSquareBilledMemberships(
         `INSERT INTO app_state (key, value, updated_at) VALUES ('square_sync_at', ?, ?)
          ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
       )
-      .bind(now, now),
+      .bind(syncedAt ?? now, now),
   )
   await db.batch(statements)
   return result
+}
+
+/**
+ * Everything "Sync from Square" does: reads all Square billing, then updates
+ * subscriptions and invoice/website memberships. The stored sync time is when
+ * Square was read, so a webhook event created before it is already reflected.
+ */
+async function fullSync(db: D1Database, startedAt: string): Promise<FullSyncResult> {
+  const data = await loadMembershipSquareData()
+  const subs = await syncSquareSubscriptions(db, data.subscriptions, data.today)
+  const billed = await syncSquareBilledMemberships(db, computeMembershipStats(data).arrangements, data.customers, startedAt)
+  return {
+    subscriptions: subs.subscriptions,
+    invoiceMemberships: billed.invoiceMemberships,
+    websiteMemberships: billed.websiteMemberships,
+    membershipsAdded: subs.membershipsAdded + billed.membershipsAdded,
+    membershipsUpdated: subs.membershipsUpdated + billed.membershipsUpdated,
+    peopleAdded: subs.peopleAdded + billed.peopleAdded,
+    peopleLinked: subs.peopleLinked + billed.peopleLinked,
+    skipped: billed.skipped,
+  }
+}
+
+// Only one full sync at a time: two at once could both add the same new person.
+// The lock is an app_state row holding when it expires (a sync takes seconds).
+const LOCK_KEY = 'square_sync_lock'
+const REQUESTED_KEY = 'square_sync_requested'
+const LOCK_MS = 2 * 60 * 1000
+
+async function claimLock(db: D1Database): Promise<string | null> {
+  const now = new Date().toISOString()
+  const expires = new Date(Date.now() + LOCK_MS).toISOString()
+  const res = await db
+    .prepare(
+      `INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at WHERE app_state.value < ?`,
+    )
+    .bind(LOCK_KEY, expires, now, now)
+    .run()
+  return res.meta.changes ? expires : null
+}
+
+async function setState(db: D1Database, key: string, value: string) {
+  await db
+    .prepare(
+      `INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    )
+    .bind(key, value, value)
+    .run()
+}
+
+/**
+ * Runs the full sync unless one is already running. With `queueIfBusy` (the
+ * webhook), a busy sync is asked to run once more when it finishes, so changes
+ * made after it read Square aren't missed; it returns 'queued'. Otherwise it
+ * returns 'busy'.
+ */
+export async function runFullSquareSync(
+  db: D1Database,
+  opts: { queueIfBusy?: boolean } = {},
+): Promise<FullSyncResult | 'busy' | 'queued'> {
+  const lock = await claimLock(db)
+  if (!lock) {
+    if (!opts.queueIfBusy) return 'busy'
+    await setState(db, REQUESTED_KEY, new Date().toISOString())
+    return 'queued'
+  }
+  try {
+    let result: FullSyncResult
+    // Run again while someone asked for a sync after this one started reading Square (at most 3 passes).
+    for (let pass = 0; ; pass++) {
+      const startedAt = new Date().toISOString()
+      result = await fullSync(db, startedAt)
+      const requested = await db.prepare('SELECT value FROM app_state WHERE key = ?').bind(REQUESTED_KEY).first<{ value: string }>()
+      if (!requested || requested.value < startedAt || pass >= 2) break
+    }
+    return result
+  } finally {
+    await db.prepare('DELETE FROM app_state WHERE key = ? AND value = ?').bind(LOCK_KEY, lock).run()
+  }
 }
 
 /** When Square memberships were last copied in, for the page header. */

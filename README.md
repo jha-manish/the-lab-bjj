@@ -80,13 +80,20 @@ Press **Sync from Square** to copy in every Square subscription at the gym's loc
 
 ### Square webhooks (automatic updates)
 
-`/api/square/webhook` keeps subscription memberships current on its own: when Square reports a new subscription, a change (cancel, pause, resume, plan change) or a paid invoice, it re-reads that subscription from Square and applies the same update as **Sync from Square**. Every event is stored in the `square_events` table and processed once; if processing fails the endpoint replies with an error so Square retries (for up to 24 hours). **Sync from Square** stays useful as a catch-up.
+`/api/square/webhook` keeps the member list current without pressing **Sync from Square**:
+
+- **Subscription events** (new, cancel, pause, resume, plan change, or a subscription invoice paid) re-read that one subscription from Square and update it straight away.
+- **Invoice and payment events** (a recurring or one-off invoice published, paid, cancelled, refunded or failing to charge, or any completed payment) run the full **Sync from Square** in the background, which covers invoice memberships and pre-paid plans. The endpoint answers Square at once, since the full sync takes several seconds. Only one full sync runs at a time; events that arrive during one make it run once more, and an event older than the last sync is skipped.
+
+Every event is stored in the `square_events` table and processed once. If a subscription update fails the endpoint replies with an error so Square retries (for up to 24 hours); a failed background sync keeps the error on the event and is caught up by the next event or **Sync from Square**.
+
+Changes that come only from the date passing (an invoice becoming overdue, a pre-paid plan running out) don't send an event, so the list picks them up at the next event or **Sync from Square**. The dashboard reads Square live, so it's always current.
 
 Setup, once:
 
 1. In the [Square Developer Console](https://developer.squareup.com/apps), open the app whose access token the site uses → **Webhooks → Subscriptions → Add subscription** (Production).
 2. URL: `https://labjiujitsu.com/api/square/webhook` (exactly the address the site is served from).
-3. Events: `subscription.created`, `subscription.updated`, `invoice.payment_made`.
+3. Events: `subscription.created`, `subscription.updated`, `invoice.payment_made`, `invoice.published`, `invoice.canceled`, `invoice.deleted`, `invoice.refunded`, `invoice.scheduled_charge_failed`, `payment.updated`.
 4. Save, then copy the subscription's **Signature key**.
 5. In Cloudflare Pages → the project → **Settings → Variables and Secrets** (Production), add:
    - `SQUARE_WEBHOOK_SIGNATURE_KEY` = the signature key (as a secret)

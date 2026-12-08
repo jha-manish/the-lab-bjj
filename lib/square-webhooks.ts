@@ -28,10 +28,49 @@ export async function isValidSquareSignature(opts: {
 export interface SquareEvent {
   event_id: string
   type: string
+  created_at?: string
   data?: { type?: string; id?: string; object?: Record<string, unknown> }
 }
 
-export const HANDLED_EVENT_TYPES = ['subscription.created', 'subscription.updated', 'invoice.payment_made'] as const
+export const HANDLED_EVENT_TYPES = [
+  'subscription.created',
+  'subscription.updated',
+  'invoice.payment_made',
+  'invoice.published',
+  'invoice.canceled',
+  'invoice.deleted',
+  'invoice.refunded',
+  'invoice.scheduled_charge_failed',
+  'payment.updated',
+] as const
+
+/** Invoice changes outside subscriptions, and completed card/in-person payments, can start, renew or end an invoice or pre-paid membership. */
+const FULL_SYNC_INVOICE_EVENTS = new Set([
+  'invoice.payment_made',
+  'invoice.published',
+  'invoice.canceled',
+  'invoice.deleted',
+  'invoice.refunded',
+  'invoice.scheduled_charge_failed',
+])
+
+/**
+ * Whether an event needs the full "Sync from Square" (invoices and website or
+ * in-person payments), rather than re-reading one subscription.
+ */
+export function needsFullSync(event: SquareEvent): boolean {
+  const obj = event.data?.object ?? {}
+  if (FULL_SYNC_INVOICE_EVENTS.has(event.type)) {
+    const invoice = obj.invoice as { subscription_id?: unknown } | undefined
+    return typeof invoice?.subscription_id !== 'string'
+  }
+  if (event.type === 'payment.updated') {
+    const payment = obj.payment as { status?: unknown } | undefined
+    // Invoice payments also arrive as invoice.payment_made; refunds as invoice.refunded or a later sync.
+    return payment?.status === 'COMPLETED'
+  }
+  return false
+}
 
 /** Subscription ids an event concerns (empty for events we don't act on). */
 export function subscriptionIdsFromEvent(event: SquareEvent): string[] {

@@ -2,8 +2,7 @@ export const runtime = 'edge'
 
 import { NextRequest, NextResponse } from 'next/server'
 import { checkAdminAccess } from '@/lib/admin/access'
-import { computeMembershipStats, loadMembershipSquareData } from '@/lib/admin/membership-stats'
-import { syncSquareBilledMemberships, syncSquareSubscriptions } from '@/lib/admin/square-sync'
+import { runFullSquareSync } from '@/lib/admin/square-sync'
 import { getDb } from '@/lib/db'
 
 /** Staff-only: copies every membership billed in Square (subscriptions, invoices, website payments) into the database. */
@@ -18,19 +17,9 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const db = getDb()
-    const data = await loadMembershipSquareData()
-    const subs = await syncSquareSubscriptions(db, data.subscriptions, data.today)
-    const billed = await syncSquareBilledMemberships(db, computeMembershipStats(data).arrangements, data.customers)
-    const result = {
-      subscriptions: subs.subscriptions,
-      invoiceMemberships: billed.invoiceMemberships,
-      websiteMemberships: billed.websiteMemberships,
-      membershipsAdded: subs.membershipsAdded + billed.membershipsAdded,
-      membershipsUpdated: subs.membershipsUpdated + billed.membershipsUpdated,
-      peopleAdded: subs.peopleAdded + billed.peopleAdded,
-      peopleLinked: subs.peopleLinked + billed.peopleLinked,
-      skipped: billed.skipped,
+    const result = await runFullSquareSync(getDb())
+    if (result === 'busy') {
+      return NextResponse.json({ error: 'A sync from Square is already running. Try again in a minute.' }, { status: 409 })
     }
     console.log(`Square sync by ${access.email}:`, result)
     return NextResponse.json(result)
