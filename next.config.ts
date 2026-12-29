@@ -10,6 +10,7 @@ const nextConfig: NextConfig = {
       { protocol: 'https', hostname: '**.squarecdn.com' },
       { protocol: 'https', hostname: '**.squareup.com' },
       { protocol: 'https', hostname: '**.amazonaws.com' },
+      { protocol: 'https', hostname: 'i.ytimg.com' },
     ],
   },
 

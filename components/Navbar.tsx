@@ -10,6 +10,7 @@ const links = [
   { href: '/kids', label: 'Kids' },
   { href: '/memberships', label: 'Memberships' },
   { href: '/schedule', label: 'Schedule' },
+  { href: '/resources', label: 'Resources' },
   { href: '/shop', label: 'Shop' },
   { href: '/contact', label: 'Contact' },
 ]
@@ -25,7 +26,7 @@ export default function Navbar() {
         </Link>
 
         {/* Desktop nav */}
-        <div className="hidden md:flex items-center gap-6">
+        <div className="hidden md:flex items-center gap-4 lg:gap-6">
           {links.map(l => (
             <Link key={l.href} href={l.href} className="text-sm text-gray-300 hover:text-white transition-colors">
               {l.label}
